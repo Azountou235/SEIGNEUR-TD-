@@ -104,7 +104,8 @@ app.use((req, res, next) => {
 
 app.use(express.static(path.join(__dirname, 'web')));
 
-const PORT = process.env.PORT || process.env.SERVER_PORT || 3001;
+// Port fixé à 3001 (doit correspondre à l'allocation du panel et à vercel.json).
+const PORT = 3001;
 
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'web', 'index.html'));
@@ -127,9 +128,14 @@ async function start() {
 
   app.use('/api/pair', buildPairingRouter(commands));
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     logger.info(`🚀 Serveur démarré sur le port ${PORT}`);
-    logger.info(`🌐 Panel web : http://localhost:${PORT}`);
+    logger.info(`🌐 Panel web : http://node.plagtech.online:${PORT}`);
+  });
+
+  httpServer.on('error', (err) => {
+    logger.error(`[server] Impossible d'écouter sur le port ${PORT}: ${err.code || err.message}`);
+    process.exit(1);
   });
 }
 
