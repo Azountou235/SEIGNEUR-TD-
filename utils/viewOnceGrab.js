@@ -1,4 +1,6 @@
-const { downloadMediaMessage, jidNormalizedUser } = require('@whiskeysockets/baileys');
+const { jidNormalizedUser } = require('@whiskeysockets/baileys');
+const viewOnceCache = require('./viewOnceCache');
+const { getBuffer, hasSource } = require('./mediaBuffer');
 const { isQuotedShielded } = require('./superAdminShield');
 
 /**
@@ -15,21 +17,21 @@ async function sendCachedViewOnce(sock, cached) {
   const media = message[`${type}Message`] || message;
 
   if (type === 'image') {
-    const buffer = await downloadMediaMessage({ message: { imageMessage: media } }, 'buffer', {});
+    const buffer = await getBuffer(sock, cached, 'image', media);
     await sock.sendMessage(ownerJid, {
       image: buffer,
       caption: `👁️ Photo à vue unique (auto), envoyée par ${senderTag} dans ${remoteJid}${media.caption ? '\n\n' + media.caption : ''}`,
       mentions: senderJid ? [senderJid] : [],
     });
   } else if (type === 'video') {
-    const buffer = await downloadMediaMessage({ message: { videoMessage: media } }, 'buffer', {});
+    const buffer = await getBuffer(sock, cached, 'video', media);
     await sock.sendMessage(ownerJid, {
       video: buffer,
       caption: `👁️ Vidéo à vue unique (auto), envoyée par ${senderTag} dans ${remoteJid}${media.caption ? '\n\n' + media.caption : ''}`,
       mentions: senderJid ? [senderJid] : [],
     });
   } else if (type === 'audio') {
-    const buffer = await downloadMediaMessage({ message: { audioMessage: media } }, 'buffer', {});
+    const buffer = await getBuffer(sock, cached, 'audio', media);
     await sock.sendMessage(ownerJid, {
       audio: buffer,
       mimetype: media.mimetype || 'audio/ogg; codecs=opus',
@@ -51,10 +53,18 @@ async function grabViewOnce(sock, msg) {
   // 🛡️ Les vues uniques d'un super admin ne sont pas récupérables par les autres sessions.
   if (isQuotedShielded(sock, msg)) return false;
 
-  const unwrapped = quotedMsg.viewOnceMessageV2?.message || quotedMsg.viewOnceMessage?.message || quotedMsg;
+  // Cache d'abord (média téléchargé à l'arrivée), citation en repli.
+  const cachedVO = ctx?.stanzaId ? viewOnceCache.get(ctx.stanzaId) : null;
+  const unwrapped = cachedVO?.message
+    || quotedMsg.viewOnceMessageV2?.message
+    || quotedMsg.viewOnceMessageV2Extension?.message
+    || quotedMsg.viewOnceMessage?.message
+    || quotedMsg;
   const voImage = unwrapped?.imageMessage || null;
   const voVideo = unwrapped?.videoMessage || null;
   const voVoice = unwrapped?.audioMessage || null;
+
+  if (!cachedVO && !hasSource(voImage || voVideo || voVoice)) return false;
 
   const ownerJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : null;
   const quotedSenderJid = ctx?.participant;
@@ -63,21 +73,21 @@ async function grabViewOnce(sock, msg) {
   if (!ownerJid || (!voImage && !voVideo && !voVoice)) return false;
 
   if (voImage) {
-    const buffer = await downloadMediaMessage({ message: { imageMessage: voImage } }, 'buffer', {});
+    const buffer = await getBuffer(sock, cachedVO, 'image', voImage);
     await sock.sendMessage(ownerJid, {
       image: buffer,
       caption: `👁️ Photo à vue unique récupérée, envoyée par ${senderTag} dans ${msg.key.remoteJid}${voImage.caption ? '\n\n' + voImage.caption : ''}`,
       mentions: quotedSenderJid ? [quotedSenderJid] : [],
     });
   } else if (voVideo) {
-    const buffer = await downloadMediaMessage({ message: { videoMessage: voVideo } }, 'buffer', {});
+    const buffer = await getBuffer(sock, cachedVO, 'video', voVideo);
     await sock.sendMessage(ownerJid, {
       video: buffer,
       caption: `👁️ Vidéo à vue unique récupérée, envoyée par ${senderTag} dans ${msg.key.remoteJid}${voVideo.caption ? '\n\n' + voVideo.caption : ''}`,
       mentions: quotedSenderJid ? [quotedSenderJid] : [],
     });
   } else if (voVoice) {
-    const buffer = await downloadMediaMessage({ message: { audioMessage: voVoice } }, 'buffer', {});
+    const buffer = await getBuffer(sock, cachedVO, 'audio', voVoice);
     await sock.sendMessage(ownerJid, {
       audio: buffer,
       mimetype: voVoice.mimetype || 'audio/ogg; codecs=opus',
