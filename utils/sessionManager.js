@@ -458,8 +458,47 @@ function handleFatal(sessionId, reason) {
 let cachedVersion = null;
 let cachedVersionAt = 0;
 
+// Lit la révision actuelle de WhatsApp Web directement sur web.whatsapp.com.
+// (la liste de versions embarquée dans la bibliothèque est souvent périmée,
+// et WhatsApp répond alors 405 "Connection closed".)
+async function fetchWebVersion() {
+  const res = await fetch('https://web.whatsapp.com/sw.js', {
+    headers: {
+      'sec-fetch-site': 'same-origin',
+      'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const text = await res.text();
+  const match = text.match(/\\?"client_revision\\?":\s*(\d+)/);
+  if (!match) throw new Error('client_revision introuvable');
+  return [2, 3000, +match[1]];
+}
+
 async function getWaVersion() {
   if (cachedVersion && Date.now() - cachedVersionAt < 60 * 60 * 1000) return cachedVersion;
+
+  // 1) Version forcée à la main : WA_VERSION=2,3000,1023223821
+  const forced = (process.env.WA_VERSION || '').split(',').map((n) => parseInt(n, 10));
+  if (forced.length === 3 && forced.every((n) => Number.isFinite(n))) {
+    cachedVersion = forced;
+    cachedVersionAt = Date.now();
+    logger.info(`[sessionManager] Version WhatsApp forcée : ${forced.join('.')}`);
+    return cachedVersion;
+  }
+
+  // 2) Version lue sur web.whatsapp.com
+  try {
+    cachedVersion = await fetchWebVersion();
+    cachedVersionAt = Date.now();
+    logger.info(`[sessionManager] Version WhatsApp Web : ${cachedVersion.join('.')}`);
+    return cachedVersion;
+  } catch (error) {
+    logger.warn(`[sessionManager] Lecture de la version sur web.whatsapp.com impossible (${error.message}).`);
+  }
+
+  // 3) Repli : fonction de la bibliothèque
   try {
     const result = await Promise.race([
       fetchLatestBaileysVersion(),
@@ -468,10 +507,11 @@ async function getWaVersion() {
     if (result?.version) {
       cachedVersion = result.version;
       cachedVersionAt = Date.now();
+      logger.info(`[sessionManager] Version WhatsApp (bibliothèque) : ${cachedVersion.join('.')}`);
       return cachedVersion;
     }
   } catch (error) {
-    logger.warn(`[sessionManager] fetchLatestBaileysVersion indisponible (${error.message}) — version par défaut.`);
+    logger.warn(`[sessionManager] fetchLatestBaileysVersion indisponible (${error.message}) — version par défaut de la bibliothèque.`);
   }
   return cachedVersion || undefined;
 }
