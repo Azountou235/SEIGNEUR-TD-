@@ -1,23 +1,26 @@
 const { currentSessionId } = require('./sessionContext');
 
-// Cache des médias à vue unique, capturés dès l'arrivée du message (WhatsApp
-// retire le média réel des citations après coup). SÉPARÉ PAR SESSION : une
-// session ne peut pas lire ce qu'une autre a capturé.
-const CACHE_LIMIT = 300;
-const cache = new Map(); // key: `${session}|${messageId}` -> { message, type, senderJid, remoteJid }
+const CACHE_LIMIT = 500;
+// Le cache est séparé PAR SESSION : une session ne peut pas lire les messages
+// mis en cache par une autre (sinon elle pourrait récupérer un message supprimé
+// ou modifié qu'elle n'avait pas le droit de garder).
+const cache = new Map(); // key: `${session}|${remoteJid}:${id}` -> { type, text, rawMessage, senderJid, timestamp }
 
-const keyOf = (id) => `${currentSessionId()}|${id}`;
+const keyOf = (remoteJid, id) => `${currentSessionId()}|${remoteJid}:${id}`;
 
-function set(id, entry) {
-  if (!id) return;
-  cache.set(keyOf(id), { ...entry, timestamp: Date.now() });
+function set(remoteJid, id, data) {
+  // Même objet (pas de copie) : le téléchargement en arrière-plan (mediaBuffer.prefetch)
+  // y attache le buffer une fois prêt.
+  cache.set(keyOf(remoteJid, id), Object.assign(data, { timestamp: Date.now() }));
+
   if (cache.size > CACHE_LIMIT) {
-    cache.delete(cache.keys().next().value);
+    const oldestKey = cache.keys().next().value;
+    cache.delete(oldestKey);
   }
 }
 
-function get(id) {
-  return id ? (cache.get(keyOf(id)) || null) : null;
+function get(remoteJid, id) {
+  return cache.get(keyOf(remoteJid, id)) || null;
 }
 
 function clear() {
