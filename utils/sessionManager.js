@@ -542,6 +542,16 @@ async function startSession(sessionId, commands, opts = {}) {
   }
 }
 
+// 📱 Identité de l'appareil lié : le bot se présente comme un téléphone Android
+// (et non comme un navigateur web), pour que WhatsApp lui envoie les vues
+// uniques et les médias comme à un vrai Android.
+// Pour revenir à l'ancienne identité navigateur : variable BOT_DEVICE=web
+// ⚠️ L'identité est fixée au moment du pairing : pour qu'elle change, il faut
+//    supprimer le dossier sessions/<numéro> puis relier le numéro.
+const BOT_BROWSER = process.env.BOT_DEVICE === 'web'
+  ? ['Ubuntu', 'Chrome', '120.0.6099.130']
+  : ['Android', 'ANDROID_PHONE', '14'];
+
 async function startSessionInternal(sessionId, commands, opts = {}) {
   const { phoneNumber, onPairingCode, onOpen } = opts;
 
@@ -565,6 +575,7 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
   const pairingPhone = alreadyPaired ? undefined : phoneNumber;
 
   const version = await getWaVersion();
+  logger.info(`[${sessionId}] Identité de l'appareil : ${BOT_BROWSER[0]} / ${BOT_BROWSER[1]}`);
   const baileysLogger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'silent' });
 
   const sock = makeWASocket({
@@ -577,7 +588,7 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
     retryRequestDelayMs: 1000,
     syncFullHistory: false,
     markOnlineOnConnect: false,
-    browser: ['Ubuntu', 'Chrome', '120.0.6099.130'],
+    browser: BOT_BROWSER,
     cachedGroupMetadata: async (jid) => groupCache.get(jid),
     msgRetryCounterCache: new NodeCache({ stdTTL: 10 * 60, useClones: false }),
   });
