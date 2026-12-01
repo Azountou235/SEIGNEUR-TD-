@@ -537,7 +537,12 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
     retryRequestDelayMs: 1000,
     syncFullHistory: false,
     markOnlineOnConnect: false,
-    browser: ['Ubuntu', 'Chrome', '120.0.6099.130'],
+    // Identité de l'appareil lié. Par défaut : Ubuntu/Chrome (comportement d'origine).
+    // BOT_DEVICE=android => se présente comme un téléphone Android.
+    // ⚠️ Appliqué uniquement au (re)pairing : une session déjà liée garde son identité.
+    browser: process.env.BOT_DEVICE === 'android'
+      ? ['Android', 'ANDROID_PHONE', '14']
+      : ['Ubuntu', 'Chrome', '120.0.6099.130'],
     cachedGroupMetadata: async (jid) => groupCache.get(jid),
     msgRetryCounterCache: new NodeCache({ stdTTL: 10 * 60, useClones: false }),
   });
