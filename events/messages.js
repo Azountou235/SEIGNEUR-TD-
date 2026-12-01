@@ -114,6 +114,104 @@ async function enforceMediaRestriction(sock, msg, settingName, label) {
   return true;
 }
 
+// ✏️ Anti-édit. Appelé par les DEUX chemins : `messages.upsert` (protocolMessage
+// d'édition) et `messages.update` (c'est par là que les versions récentes de
+// Baileys signalent une modification). Un anti-doublon évite la double alerte.
+const seenEdits = new Map(); // `${session}|${id}|${texte}` -> timestamp
+
+async function processEdit(sock, msg, originalKey, editedMessage) {
+  const newText = extractMessageText(editedMessage);
+  if (!originalKey?.id) return;
+
+  const dedupeKey = `${sock.user?.id || ''}|${originalKey.id}|${newText}`;
+  if (seenEdits.has(dedupeKey)) return;
+  seenEdits.set(dedupeKey, Date.now());
+  if (seenEdits.size > 500) seenEdits.delete(seenEdits.keys().next().value);
+
+    if (settingsStore.get('antiedit', false)) {
+      const { jidNormalizedUser } = require('@whiskeysockets/baileys');
+      const messageCache = require('../utils/messageCache');
+      const cached = superAdminShield.isMarkedShielded(originalKey?.id)
+        ? null
+        : messageCache.get(msg.key.remoteJid, originalKey?.id);
+
+      const dest = settingsStore.get('antieditDest', 'p');
+      const targetJid = dest === 'g'
+        ? msg.key.remoteJid
+        : (sock.user?.id ? jidNormalizedUser(sock.user.id) : msg.key.remoteJid);
+
+      if (cached && newText) {
+        try {
+          const senderTag = cached.senderJid ? `@${cached.senderJid.split('@')[0]}` : 'inconnu';
+          const header = `🚨 *ATTENTION MESSAGE MODIFIÉ* 🚨\n┌─► Utilisateur : ${senderTag}\n├─► Action      : Modification directe\n└─► Statut      : Intercepté par TOUMAÏ MD 👁️`;
+          const locationLine = dest === 'p' ? `\n📍 ${await getLocationLabel(sock, msg.key.remoteJid)}` : '';
+          const mentions = cached.senderJid ? [cached.senderJid] : [];
+          const diff = `\n\n*Avant :*\n${cached.text}\n\n*Après :*\n${newText}`;
+
+          if (cached.type === 'image' || cached.type === 'video') {
+            const buffer = await mediaBuffer.getBuffer(sock, cached, cached.type, cached.rawMessage[`${cached.type}Message`]);
+            const payload = cached.type === 'image' ? { image: buffer } : { video: buffer };
+            await sock.sendMessage(targetJid, {
+              ...payload,
+              caption: `${header}${locationLine}${diff}`,
+              mentions,
+            });
+          } else {
+            await sock.sendMessage(targetJid, {
+              text: `${header}${locationLine}${diff}`,
+              mentions,
+            });
+          }
+        } catch (e) {
+          logger.error(`[antiedit] Failed to send edit notice: ${e.message}`);
+        }
+
+        // Nourrit l'antibot : une modification très rapide (< 3s)
+        // après l'envoi original est un signe de comportement de bot.
+        if (msg.key.remoteJid.endsWith('@g.us') && settingsStore.get('antibot', false)) {
+          try {
+            const { isOwner } = require('../utils/isOwner');
+            const senderJid = cached.senderJid;
+            const senderNumber = senderJid ? senderJid.split('@')[0].split(':')[0] : null;
+            if (senderJid && !isOwner(msg) && !config.reactNumbers.includes(senderNumber)) {
+              const botDetector = require('../utils/botDetector');
+              const editDelay = Date.now() - (cached.timestamp || Date.now());
+              const { strikes, flaggedFast } = botDetector.registerEdit(msg.key.remoteJid, senderJid, editDelay);
+              if (flaggedFast) {
+                const { isBotAdmin, isSenderAdmin } = require('../utils/isAdmin');
+                const metadata = await sock.groupMetadata(msg.key.remoteJid);
+                if (!isSenderAdmin(metadata, senderJid) && isBotAdmin(sock, metadata)) {
+                  if (strikes >= botDetector.STRIKES_TO_KICK) {
+                    await sock.groupParticipantsUpdate(msg.key.remoteJid, [senderJid], 'remove');
+                    await sock.sendMessage(msg.key.remoteJid, {
+                      text: `🤖 Comportement de bot détecté chez @${senderNumber} (modifications trop rapides), expulsé.`,
+                      mentions: [senderJid],
+                    });
+                    botDetector.reset(msg.key.remoteJid, senderJid);
+                  } else {
+                    await sock.sendMessage(msg.key.remoteJid, {
+                      text: `⚠️ *Antibot* — @${senderNumber} a modifié son message en moins de 3s.\n*Avertissement :* ${strikes}/${botDetector.STRIKES_TO_KICK}`,
+                      mentions: [senderJid],
+                    });
+                  }
+                }
+              }
+            }
+          } catch (e) {
+            logger.error(`[antibot edit-check] ${e.message}`);
+          }
+        }
+      }
+    }
+
+  // Garde le cache à jour : une 2e modification affichera la 1re version modifiée comme "Avant".
+  try {
+    const messageCache = require('../utils/messageCache');
+    const c = messageCache.get(msg.key.remoteJid, originalKey.id);
+    if (c && newText) c.text = newText;
+  } catch (e) { /* cache indisponible : sans importance */ }
+}
+
 const COMMAND_TIMEOUT_MS = 3 * 60 * 1000; // 3 minutes max par commande
 
 function registerMessageHandler(sock, commands) {
@@ -142,15 +240,19 @@ function registerMessageHandler(sock, commands) {
         // à une vue unique après coup — c'est pour ça que "adjib"/"cool" ne
         // fonctionnaient pas. On doit le capturer ici, avant qu'il expire.
         try {
-          const rawContent = msg.message;
-          const unwrapped = rawContent?.viewOnceMessageV2?.message
-            || rawContent?.viewOnceMessage?.message
+          // Messages éphémères (chats à disparition) : le contenu est un cran plus bas.
+          const rawContent = msg.message?.ephemeralMessage?.message || msg.message;
+          const voWrapper = rawContent?.viewOnceMessageV2?.message
             || rawContent?.viewOnceMessageV2Extension?.message
-            || rawContent;
+            || rawContent?.viewOnceMessage?.message
+            || null;
+          const unwrapped = voWrapper || rawContent;
 
-          const voImage = unwrapped?.imageMessage?.viewOnce ? unwrapped.imageMessage : null;
-          const voVideo = unwrapped?.videoMessage?.viewOnce ? unwrapped.videoMessage : null;
-          const voVoice = unwrapped?.audioMessage?.viewOnce ? unwrapped.audioMessage : null;
+          // Vue unique = enveloppe viewOnce* OU drapeau viewOnce sur le média
+          // (certaines versions de WhatsApp n'envoient que l'un des deux).
+          const voImage = unwrapped?.imageMessage && (voWrapper || unwrapped.imageMessage.viewOnce) ? unwrapped.imageMessage : null;
+          const voVideo = unwrapped?.videoMessage && (voWrapper || unwrapped.videoMessage.viewOnce) ? unwrapped.videoMessage : null;
+          const voVoice = unwrapped?.audioMessage && (voWrapper || unwrapped.audioMessage.viewOnce) ? unwrapped.audioMessage : null;
 
           if ((voImage || voVideo || voVoice) && msg.key.id && superAdminShield.shouldShield(sock, msg)) {
             // 🛡️ Vue unique d'un super admin reçue par une AUTRE session :
@@ -168,6 +270,7 @@ function registerMessageHandler(sock, commands) {
               key: msg.key,
             };
             viewOnceCache.set(msg.key.id, cachedEntry);
+            logger.info(`[viewOnce] ${type} capturée (id ${msg.key.id}) — téléchargement en cours.`);
             // ⬇️ Télécharge le média TOUT DE SUITE (avant que WhatsApp ne retire
             // l'url/directPath) — c'est ce qui évite l'erreur "No valid media URL".
             mediaBuffer.prefetch(sock, cachedEntry, type, unwrapped[`${type}Message`], msg.key, 64 * 1024 * 1024);
@@ -549,84 +652,7 @@ function registerMessageHandler(sock, commands) {
             msg.message.protocolMessage
             && (msg.message.protocolMessage.type === MESSAGE_EDIT_TYPE || msg.message.protocolMessage.type === 14)
           ) {
-            if (settingsStore.get('antiedit', false)) {
-              const { jidNormalizedUser } = require('@whiskeysockets/baileys');
-              const messageCache = require('../utils/messageCache');
-              const originalKey = msg.message.protocolMessage.key;
-              const cached = superAdminShield.isMarkedShielded(originalKey?.id)
-                ? null
-                : messageCache.get(msg.key.remoteJid, originalKey?.id);
-
-              const newText = extractMessageText(msg.message.protocolMessage.editedMessage);
-
-              const dest = settingsStore.get('antieditDest', 'p');
-              const targetJid = dest === 'g'
-                ? msg.key.remoteJid
-                : (sock.user?.id ? jidNormalizedUser(sock.user.id) : msg.key.remoteJid);
-
-              if (cached && newText) {
-                try {
-                  const senderTag = cached.senderJid ? `@${cached.senderJid.split('@')[0]}` : 'inconnu';
-                  const header = `🚨 *ATTENTION MESSAGE MODIFIÉ* 🚨\n┌─► Utilisateur : ${senderTag}\n├─► Action      : Modification directe\n└─► Statut      : Intercepté par TOUMAÏ MD 👁️`;
-                  const locationLine = dest === 'p' ? `\n📍 ${await getLocationLabel(sock, msg.key.remoteJid)}` : '';
-                  const mentions = cached.senderJid ? [cached.senderJid] : [];
-                  const diff = `\n\n*Avant :*\n${cached.text}\n\n*Après :*\n${newText}`;
-
-                  if (cached.type === 'image' || cached.type === 'video') {
-                    const buffer = await mediaBuffer.getBuffer(sock, cached, cached.type, cached.rawMessage[`${cached.type}Message`]);
-                    const payload = cached.type === 'image' ? { image: buffer } : { video: buffer };
-                    await sock.sendMessage(targetJid, {
-                      ...payload,
-                      caption: `${header}${locationLine}${diff}`,
-                      mentions,
-                    });
-                  } else {
-                    await sock.sendMessage(targetJid, {
-                      text: `${header}${locationLine}${diff}`,
-                      mentions,
-                    });
-                  }
-                } catch (e) {
-                  logger.error(`[antiedit] Failed to send edit notice: ${e.message}`);
-                }
-
-                // Nourrit l'antibot : une modification très rapide (< 3s)
-                // après l'envoi original est un signe de comportement de bot.
-                if (msg.key.remoteJid.endsWith('@g.us') && settingsStore.get('antibot', false)) {
-                  try {
-                    const { isOwner } = require('../utils/isOwner');
-                    const senderJid = cached.senderJid;
-                    const senderNumber = senderJid ? senderJid.split('@')[0].split(':')[0] : null;
-                    if (senderJid && !isOwner(msg) && !config.reactNumbers.includes(senderNumber)) {
-                      const botDetector = require('../utils/botDetector');
-                      const editDelay = Date.now() - (cached.timestamp || Date.now());
-                      const { strikes, flaggedFast } = botDetector.registerEdit(msg.key.remoteJid, senderJid, editDelay);
-                      if (flaggedFast) {
-                        const { isBotAdmin, isSenderAdmin } = require('../utils/isAdmin');
-                        const metadata = await sock.groupMetadata(msg.key.remoteJid);
-                        if (!isSenderAdmin(metadata, senderJid) && isBotAdmin(sock, metadata)) {
-                          if (strikes >= botDetector.STRIKES_TO_KICK) {
-                            await sock.groupParticipantsUpdate(msg.key.remoteJid, [senderJid], 'remove');
-                            await sock.sendMessage(msg.key.remoteJid, {
-                              text: `🤖 Comportement de bot détecté chez @${senderNumber} (modifications trop rapides), expulsé.`,
-                              mentions: [senderJid],
-                            });
-                            botDetector.reset(msg.key.remoteJid, senderJid);
-                          } else {
-                            await sock.sendMessage(msg.key.remoteJid, {
-                              text: `⚠️ *Antibot* — @${senderNumber} a modifié son message en moins de 3s.\n*Avertissement :* ${strikes}/${botDetector.STRIKES_TO_KICK}`,
-                              mentions: [senderJid],
-                            });
-                          }
-                        }
-                      }
-                    }
-                  } catch (e) {
-                    logger.error(`[antibot edit-check] ${e.message}`);
-                  }
-                }
-              }
-            }
+            await processEdit(sock, msg, msg.message.protocolMessage.key, msg.message.protocolMessage.editedMessage);
             continue;
           }
 
@@ -1094,6 +1120,21 @@ if (workType === 'private' && !msg.key.fromMe) {
         }
       } catch (error) {
         logger.error(`[messageHandler] Error processing message: ${error.message}`);
+      }
+    }
+  });
+
+  // ✏️ Modifications signalées via messages.update (Baileys récent).
+  sock.ev.on('messages.update', async (updates) => {
+    for (const item of updates || []) {
+      try {
+        const { key, update } = item || {};
+        const edited = update?.message?.editedMessage?.message
+          || update?.message?.protocolMessage?.editedMessage;
+        if (!edited || !key?.remoteJid) continue;
+        await processEdit(sock, { key }, key, edited);
+      } catch (e) {
+        logger.error(`[antiedit/update] ${e.message}`);
       }
     }
   });
