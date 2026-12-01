@@ -9,7 +9,9 @@ const cache = new Map(); // key: `${session}|${remoteJid}:${id}` -> { type, text
 const keyOf = (remoteJid, id) => `${currentSessionId()}|${remoteJid}:${id}`;
 
 function set(remoteJid, id, data) {
-  cache.set(keyOf(remoteJid, id), { ...data, timestamp: Date.now() });
+  // Même objet (pas de copie) : le téléchargement en arrière-plan (mediaBuffer.prefetch)
+  // y attache le buffer une fois prêt.
+  cache.set(keyOf(remoteJid, id), Object.assign(data, { timestamp: Date.now() }));
 
   if (cache.size > CACHE_LIMIT) {
     const oldestKey = cache.keys().next().value;
