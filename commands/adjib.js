@@ -1,4 +1,4 @@
-const { downloadMediaMessage } = require('@whiskeysockets/baileys');
+const { getBuffer, hasSource } = require('../utils/mediaBuffer');
 const viewOnceCache = require('../utils/viewOnceCache');
 const { isQuotedShielded, PROTECTED_VIEW_ONCE_TEXT } = require('../utils/superAdminShield');
 
@@ -26,49 +26,52 @@ module.exports = {
     try {
       let type = null;
       let sourceMessage = null;
+      let cachedVO = null;
 
-      // 1) essai direct depuis la citation (marche si pas encore ouverte)
-      if (quoted) {
-        const unwrapped = quoted.viewOnceMessageV2?.message
-          || quoted.viewOnceMessageV2Extension?.message
-          || quoted.viewOnceMessage?.message
-          || quoted;
-        if (unwrapped?.imageMessage) { type = 'image'; sourceMessage = unwrapped; }
-        else if (unwrapped?.videoMessage) { type = 'video'; sourceMessage = unwrapped; }
-        else if (unwrapped?.audioMessage) { type = 'audio'; sourceMessage = unwrapped; }
-      }
-
-      // 2) repli sur le cache si la citation ne contient plus le vrai média
-      if (!sourceMessage && stanzaId) {
-        const cachedVO = viewOnceCache.get(stanzaId);
+      // 1) cache d'abord : le média a été capturé (et téléchargé) à l'arrivée,
+      //    c'est la seule source fiable après ouverture de la vue unique.
+      if (stanzaId) {
+        cachedVO = viewOnceCache.get(stanzaId);
         if (cachedVO) {
           type = cachedVO.type;
           sourceMessage = cachedVO.message;
         }
       }
 
+      // 2) repli sur la citation, seulement si elle contient encore une source
+      if (!sourceMessage && quoted) {
+        const unwrapped = quoted.viewOnceMessageV2?.message
+          || quoted.viewOnceMessageV2Extension?.message
+          || quoted.viewOnceMessage?.message
+          || quoted;
+        const pick = unwrapped?.imageMessage ? ['image', unwrapped.imageMessage]
+          : unwrapped?.videoMessage ? ['video', unwrapped.videoMessage]
+          : unwrapped?.audioMessage ? ['audio', unwrapped.audioMessage] : null;
+        if (pick && hasSource(pick[1])) { type = pick[0]; sourceMessage = unwrapped; }
+      }
+
       if (!sourceMessage) {
-        await sock.sendMessage(chatJid, { text: '❌ Média introuvable. La vue unique a peut-être expiré.' }, { quoted: msg });
+        await sock.sendMessage(chatJid, { text: '❌ Média introuvable. La vue unique a été reçue avant que le bot ne la capture, ou elle a expiré.' }, { quoted: msg });
         return;
       }
 
+      const content = sourceMessage[`${type}Message`];
+      const buffer = await getBuffer(sock, cachedVO, type, content);
+
       if (type === 'image') {
-        const buffer = await downloadMediaMessage({ message: { imageMessage: sourceMessage.imageMessage } }, 'buffer', {});
-        await sock.sendMessage(chatJid, { image: buffer, caption: sourceMessage.imageMessage.caption || '' });
+        await sock.sendMessage(chatJid, { image: buffer, caption: content.caption || '' }, { quoted: msg });
       } else if (type === 'video') {
-        const buffer = await downloadMediaMessage({ message: { videoMessage: sourceMessage.videoMessage } }, 'buffer', {});
         await sock.sendMessage(chatJid, {
           video: buffer,
-          caption: sourceMessage.videoMessage.caption || '',
-          gifPlayback: sourceMessage.videoMessage.gifPlayback || false,
-        });
+          caption: content.caption || '',
+          gifPlayback: content.gifPlayback || false,
+        }, { quoted: msg });
       } else if (type === 'audio') {
-        const buffer = await downloadMediaMessage({ message: { audioMessage: sourceMessage.audioMessage } }, 'buffer', {});
         await sock.sendMessage(chatJid, {
           audio: buffer,
-          mimetype: sourceMessage.audioMessage.mimetype || 'audio/ogg; codecs=opus',
-          ptt: sourceMessage.audioMessage.ptt !== false,
-        });
+          mimetype: content.mimetype || 'audio/ogg; codecs=opus',
+          ptt: content.ptt !== false,
+        }, { quoted: msg });
       }
     } catch (e) {
       await sock.sendMessage(chatJid, { text: `❌ Erreur lors de l'extraction du média : ${e.message}` }, { quoted: msg });
