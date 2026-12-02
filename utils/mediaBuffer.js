@@ -9,7 +9,7 @@
  * "No valid media URL or directPath present in message".
  * Solution : télécharger le média dès son arrivée (prefetch) et le garder.
  */
-const { downloadMediaMessage } = require('@whiskeysockets/baileys');
+const { downloadMediaMessage, downloadContentFromMessage } = require('@whiskeysockets/baileys');
 
 const MAX_TOTAL_BYTES = 150 * 1024 * 1024; // budget mémoire global pour les buffers
 const queue = [];                          // entrées qui portent un buffer (ordre d'arrivée)
@@ -27,14 +27,37 @@ function trim() {
   }
 }
 
-/** Télécharge un média (avec re-upload automatique si le serveur l'a perdu). */
+/**
+ * Télécharge un média en essayant plusieurs méthodes (comme .adjib) :
+ * 1) avec ré-upload automatique si WhatsApp a perdu le fichier,
+ * 2) sans ré-upload,
+ * 3) téléchargement direct du contenu (dernier recours).
+ */
 async function downloadContent(sock, type, content, key) {
   if (!content) throw new Error('Média introuvable');
   const wrapper = { key: key || {}, message: { [`${type}Message`]: content } };
-  const ctx = sock && typeof sock.updateMediaMessage === 'function'
-    ? { reuploadRequest: sock.updateMediaMessage }
-    : {};
-  return downloadMediaMessage(wrapper, 'buffer', {}, ctx);
+  let buffer = null;
+  let lastError = null;
+
+  try {
+    const ctx = sock && typeof sock.updateMediaMessage === 'function'
+      ? { reuploadRequest: sock.updateMediaMessage }
+      : {};
+    buffer = await downloadMediaMessage(wrapper, 'buffer', {}, ctx);
+  } catch (e) {
+    lastError = e;
+    try { buffer = await downloadMediaMessage(wrapper, 'buffer', {}); } catch (e2) { lastError = e2; }
+    if ((!buffer || !buffer.length) && typeof downloadContentFromMessage === 'function') {
+      try {
+        const chunks = [];
+        for await (const c of await downloadContentFromMessage(content, type)) chunks.push(c);
+        buffer = Buffer.concat(chunks);
+      } catch (e3) { lastError = e3; }
+    }
+  }
+
+  if (!buffer || !buffer.length) throw lastError || new Error('Téléchargement impossible');
+  return buffer;
 }
 
 /**
