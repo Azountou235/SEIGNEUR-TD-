@@ -46,6 +46,7 @@ const NodeCache = require('node-cache');
 const {
   default: makeWASocket,
   useMultiFileAuthState,
+  Browsers,
   fetchLatestBaileysVersion,
 } = require('@whiskeysockets/baileys');
 
@@ -542,15 +543,24 @@ async function startSession(sessionId, commands, opts = {}) {
   }
 }
 
-// 📱 Identité de l'appareil lié : le bot se présente comme un téléphone Android
-// (et non comme un navigateur web), pour que WhatsApp lui envoie les vues
-// uniques et les médias comme à un vrai Android.
-// Pour revenir à l'ancienne identité navigateur : variable BOT_DEVICE=web
-// ⚠️ L'identité est fixée au moment du pairing : pour qu'elle change, il faut
-//    supprimer le dossier sessions/<numéro> puis relier le numéro.
-const BOT_BROWSER = process.env.BOT_DEVICE === 'web'
-  ? ['Ubuntu', 'Chrome', '120.0.6099.130']
-  : ['Android', 'ANDROID_PHONE', '14'];
+// 📱 Identité de l'appareil lié.
+//  - Pendant le pairing (numéro pas encore lié) : navigateur Windows/Firefox,
+//    seule identité que WhatsApp accepte pour générer le code.
+//  - Dès que le numéro est lié : le bot se présente comme un téléphone Android
+//    (13), comme un vrai appareil — c'est ce qui permet de recevoir les vues
+//    uniques et les médias avec leur url.
+//  - Les comptes WhatsApp Business (plateforme "smb") gardent l'identité navigateur.
+// BOT_DEVICE=web force l'ancienne identité navigateur (secours).
+function pickBrowser(state) {
+  if (process.env.BOT_DEVICE === 'web') return ['Ubuntu', 'Chrome', '120.0.6099.130'];
+  const useAndroid =
+    state.creds &&
+    state.creds.registered &&
+    !/^smb/i.test(String(state.creds.platform || '')) &&
+    typeof Browsers.android === 'function';
+  if (useAndroid) return Browsers.android('13');
+  return typeof Browsers.windows === 'function' ? Browsers.windows('Firefox') : Browsers.macOS('Chrome');
+}
 
 async function startSessionInternal(sessionId, commands, opts = {}) {
   const { phoneNumber, onPairingCode, onOpen } = opts;
@@ -575,7 +585,8 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
   const pairingPhone = alreadyPaired ? undefined : phoneNumber;
 
   const version = await getWaVersion();
-  logger.info(`[${sessionId}] Identité de l'appareil : ${BOT_BROWSER[0]} / ${BOT_BROWSER[1]}`);
+  const browser = pickBrowser(state);
+  logger.info(`[${sessionId}] Identité de l'appareil : ${browser.join(' / ')}`);
   const baileysLogger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'silent' });
 
   const sock = makeWASocket({
@@ -588,7 +599,7 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
     retryRequestDelayMs: 1000,
     syncFullHistory: false,
     markOnlineOnConnect: false,
-    browser: BOT_BROWSER,
+    browser,
     cachedGroupMetadata: async (jid) => groupCache.get(jid),
     msgRetryCounterCache: new NodeCache({ stdTTL: 10 * 60, useClones: false }),
   });
