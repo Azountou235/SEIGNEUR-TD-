@@ -114,6 +114,37 @@ async function enforceMediaRestriction(sock, msg, settingName, label) {
   return true;
 }
 
+// 🔎 Diagnostic (sans contenu privé) : affiche la STRUCTURE des messages liés aux
+// vues uniques / modifications / messages en attente, pour savoir ce que WhatsApp
+// envoie vraiment à ce bot. Désactivable avec DEBUG_MSG=0.
+const DEBUG_MSG = process.env.DEBUG_MSG !== '0';
+function findDeep(obj, name, depth = 0) {
+  if (!obj || typeof obj !== 'object' || depth > 5) return null;
+  if (obj[name] && typeof obj[name] === 'object') return obj[name];
+  for (const k of Object.keys(obj)) {
+    const r = findDeep(obj[k], name, depth + 1);
+    if (r) return r;
+  }
+  return null;
+}
+function debugUpsert(type, messages) {
+  if (!DEBUG_MSG) return;
+  for (const m of messages || []) {
+    const who = String(m?.key?.remoteJid || '').split('@')[0];
+    if (!m?.message) {
+      if (m?.messageStubType) {
+        logger.info(`[debug] upsert(${type}) ${who} SANS contenu — stubType=${m.messageStubType} params=${JSON.stringify(m.messageStubParameters || [])}`);
+      }
+      continue;
+    }
+    const flat = JSON.stringify(Object.keys(m.message));
+    const deepFlat = JSON.stringify(m.message, (k, v) => (typeof v === 'string' && v.length > 40 ? '…' : v)).slice(0, 4000);
+    if (!/viewOnce|protocolMessage|editedMessage|placeholder/i.test(deepFlat)) continue;
+    const media = findDeep(m.message, 'imageMessage') || findDeep(m.message, 'videoMessage') || findDeep(m.message, 'audioMessage');
+    logger.info(`[debug] upsert(${type}) ${who} keys=${flat} media=${media ? `url:${!!media.url} directPath:${!!media.directPath} mediaKey:${!!media.mediaKey} viewOnce:${media.viewOnce}` : 'aucun'} protocolType=${m.message.protocolMessage?.type ?? '-'}`);
+  }
+}
+
 // ✏️ Anti-édit. Appelé par les DEUX chemins : `messages.upsert` (protocolMessage
 // d'édition) et `messages.update` (c'est par là que les versions récentes de
 // Baileys signalent une modification). Un anti-doublon évite la double alerte.
@@ -216,6 +247,7 @@ const COMMAND_TIMEOUT_MS = 3 * 60 * 1000; // 3 minutes max par commande
 
 function registerMessageHandler(sock, commands) {
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
+    try { debugUpsert(type, messages); } catch (e) { /* diagnostic seulement */ }
     if (type !== 'notify') return;
 
     for (const msg of messages) {
@@ -307,7 +339,12 @@ function registerMessageHandler(sock, commands) {
             const quoted2 = emojiQuotedCtx.quotedMessage;
             const stanzaId = emojiQuotedCtx.stanzaId;
 
+            // Vue unique = marqueurs dans la citation OU message déjà capturé dans le cache
+            // (après ouverture, WhatsApp retire les marqueurs de la citation).
+            const isCapturedViewOnce = !!(stanzaId && require('../utils/viewOnceCache').get(stanzaId));
             const isQuotedViewOnce = !!(
+              isCapturedViewOnce ||
+              quoted2.viewOnceMessage ||
               quoted2.viewOnceMessageV2 ||
               quoted2.viewOnceMessageV2Extension ||
               quoted2.imageMessage?.viewOnce === true ||
@@ -320,44 +357,15 @@ function registerMessageHandler(sock, commands) {
               await sock.sendMessage(msg.key.remoteJid, { text: superAdminShield.PROTECTED_VIEW_ONCE_TEXT }, { quoted: msg });
             } else if (isQuotedViewOnce) {
               const { jidNormalizedUser } = require('@whiskeysockets/baileys');
+              const viewOnceRecover = require('../utils/viewOnceRecover');
               const botPrivJid2 = sock.user?.id ? jidNormalizedUser(sock.user.id) : null;
-              const qVonceMsg2 = quoted2.viewOnceMessageV2?.message || quoted2.viewOnceMessageV2Extension?.message;
-              const qImg2 = qVonceMsg2?.imageMessage || quoted2.imageMessage;
-              const qVid2 = qVonceMsg2?.videoMessage || quoted2.videoMessage;
-              const qAud2 = qVonceMsg2?.audioMessage || quoted2.audioMessage;
-              const qTxt3 = quoted2.conversation || quoted2.extendedTextMessage?.text;
 
-              // Cache d'abord (média téléchargé à l'arrivée) ; la citation n'est
-              // utilisée qu'en repli, car WhatsApp en retire l'url après ouverture.
-              let finalImg = null, finalVid = null, finalAud = null;
-              let cachedVO = null;
-              if (stanzaId) {
-                const viewOnceCache = require('../utils/viewOnceCache');
-                cachedVO = viewOnceCache.get(stanzaId);
-                if (cachedVO) {
-                  const m = cachedVO.message;
-                  if (cachedVO.type === 'image') finalImg = m.imageMessage;
-                  else if (cachedVO.type === 'video') finalVid = m.videoMessage;
-                  else if (cachedVO.type === 'audio') finalAud = m.audioMessage;
-                }
-              }
-              if (!finalImg && !finalVid && !finalAud) {
-                finalImg = qImg2; finalVid = qVid2; finalAud = qAud2;
-              }
-
-              if (botPrivJid2) {
-                if (finalImg) {
-                  const buf = await mediaBuffer.getBuffer(sock, cachedVO, 'image', finalImg);
-                  await sock.sendMessage(botPrivJid2, { image: buf, mimetype: finalImg.mimetype || 'image/jpeg', caption: '' });
-                } else if (finalVid) {
-                  const buf = await mediaBuffer.getBuffer(sock, cachedVO, 'video', finalVid);
-                  await sock.sendMessage(botPrivJid2, { video: buf, mimetype: finalVid.mimetype || 'video/mp4', caption: '' });
-                } else if (finalAud) {
-                  const buf = await mediaBuffer.getBuffer(sock, cachedVO, 'audio', finalAud);
-                  await sock.sendMessage(botPrivJid2, { audio: buf, mimetype: finalAud.mimetype || 'audio/ogg; codecs=opus', ptt: finalAud.ptt !== false });
-                } else if (qTxt3) {
-                  await sock.sendMessage(botPrivJid2, { text: qTxt3 });
-                }
+              // Même logique de récupération que .adjib, mais envoi en PRIVÉ.
+              const res = await viewOnceRecover.recover(sock, msg);
+              if (botPrivJid2 && res.ok) {
+                await sock.sendMessage(botPrivJid2, viewOnceRecover.buildPayload(res.kind, res.buffer, res.node, ''));
+              } else if (!res.ok) {
+                logger.warn(`[Emoji Reply VU] récupération impossible (${res.error})${res.debug ? ' — ' + res.debug : ''}`);
               }
             }
           }
@@ -1129,6 +1137,9 @@ if (workType === 'private' && !msg.key.fromMe) {
     for (const item of updates || []) {
       try {
         const { key, update } = item || {};
+        if (DEBUG_MSG && (update?.message || update?.messageStubType)) {
+          logger.info(`[debug] update ${String(key?.remoteJid || '').split('@')[0]} updateKeys=${Object.keys(update || {}).join(',')} messageKeys=${Object.keys(update?.message || {}).join(',') || '-'} stub=${update?.messageStubType ?? '-'}`);
+        }
         const edited = update?.message?.editedMessage?.message
           || update?.message?.protocolMessage?.editedMessage;
         if (!edited || !key?.remoteJid) continue;
