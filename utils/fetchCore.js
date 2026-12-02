@@ -72,14 +72,48 @@ function explainHttpError(status) {
   return `GitHub a répondu HTTP ${status}.`;
 }
 
+// Pause entre deux tentatives
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Requête vers GitHub.
+ * - Utilise le fetch NATIF de Node (undici) : node-fetch v2 provoque l'erreur
+ *   "Premature close" avec les versions récentes de Node (20+).
+ * - Réessaie jusqu'à 3 fois en cas de coupure réseau (pas pour les erreurs HTTP).
+ */
 async function ghGet(url) {
-  const res = await fetch(url, { headers, timeout: REQUEST_TIMEOUT_MS });
-  if (!res.ok) {
-    const err = new Error(explainHttpError(res.status));
-    err.status = res.status;
-    throw err;
+  const nativeFetch = typeof globalThis.fetch === 'function' ? globalThis.fetch : null;
+  let lastError = null;
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = nativeFetch
+        ? await nativeFetch(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
+        : await fetch(url, { headers, timeout: REQUEST_TIMEOUT_MS });
+
+      if (!res.ok) {
+        const err = new Error(explainHttpError(res.status));
+        err.status = res.status;
+        err.isHttp = true; // erreur renvoyée par GitHub : inutile de réessayer
+        throw err;
+      }
+
+      // On lit le corps ICI, dans la boucle : une coupure pendant la lecture
+      // est aussi réessayée. On renvoie un objet avec json() / text().
+      const text = await res.text();
+      return { ok: true, json: async () => JSON.parse(text), text: async () => text };
+    } catch (err) {
+      if (err.isHttp) throw err;
+      lastError = err;
+      if (attempt < 3) await sleep(1000 * attempt);
+    }
   }
-  return res;
+
+  // Message réseau lisible (le vrai motif est souvent dans err.cause avec fetch natif)
+  const cause = lastError?.cause?.code || lastError?.cause?.message || lastError?.message || 'inconnue';
+  const err = new Error(`Réseau : ${cause}`);
+  err.isNetwork = true;
+  throw err;
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -184,7 +218,7 @@ async function getLatestRemoteInfo() {
     ).then((r) => r.json());
     return { sha: res?.sha || null, error: res?.sha ? null : 'réponse GitHub inattendue' };
   } catch (err) {
-    return { sha: null, error: err.name === 'FetchError' ? `Réseau : ${err.message}` : err.message };
+    return { sha: null, error: err.message };
   }
 }
 
