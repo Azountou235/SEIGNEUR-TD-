@@ -1,10 +1,9 @@
 const { jidNormalizedUser } = require('@whiskeysockets/baileys');
-const viewOnceCache = require('./viewOnceCache');
-const { getBuffer, hasSource } = require('./mediaBuffer');
 const { isQuotedShielded } = require('./superAdminShield');
+const { recover, buildPayload, bufferFromCached } = require('./viewOnceRecover');
 
 /**
- * Envoie en privé au owner un média à vue unique déjà caché dans
+ * Envoie en privé au owner un média à vue unique déjà capturé dans
  * viewOnceCache (utilisé par le mode .auto — dès l'arrivée du message,
  * sans avoir besoin d'une réponse manuelle).
  */
@@ -13,89 +12,43 @@ async function sendCachedViewOnce(sock, cached) {
   const ownerJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : null;
   if (!ownerJid || !message) return false;
 
-  const senderTag = senderJid ? `@${senderJid.split('@')[0]}` : 'quelqu\'un';
-  const media = message[`${type}Message`] || message;
+  const buffer = await bufferFromCached(sock, cached);
+  if (!buffer) return false;
 
-  if (type === 'image') {
-    const buffer = await getBuffer(sock, cached, 'image', media);
-    await sock.sendMessage(ownerJid, {
-      image: buffer,
-      caption: `👁️ Photo à vue unique (auto), envoyée par ${senderTag} dans ${remoteJid}${media.caption ? '\n\n' + media.caption : ''}`,
-      mentions: senderJid ? [senderJid] : [],
-    });
-  } else if (type === 'video') {
-    const buffer = await getBuffer(sock, cached, 'video', media);
-    await sock.sendMessage(ownerJid, {
-      video: buffer,
-      caption: `👁️ Vidéo à vue unique (auto), envoyée par ${senderTag} dans ${remoteJid}${media.caption ? '\n\n' + media.caption : ''}`,
-      mentions: senderJid ? [senderJid] : [],
-    });
-  } else if (type === 'audio') {
-    const buffer = await getBuffer(sock, cached, 'audio', media);
-    await sock.sendMessage(ownerJid, {
-      audio: buffer,
-      mimetype: media.mimetype || 'audio/ogg; codecs=opus',
-      ptt: true,
-      caption: `🎙️ Note vocale à vue unique (auto), envoyée par ${senderTag} dans ${remoteJid}`,
-      mentions: senderJid ? [senderJid] : [],
-    });
-  } else {
-    return false;
-  }
+  const senderTag = senderJid ? `@${senderJid.split('@')[0]}` : 'quelqu\'un';
+  const node = message[`${type}Message`] || {};
+  const labels = { image: '👁️ Photo', video: '👁️ Vidéo', audio: '🎙️ Note vocale' };
+  if (!labels[type]) return false;
+
+  const caption = `${labels[type]} à vue unique (auto), envoyée par ${senderTag} dans ${remoteJid}${node.caption ? '\n\n' + node.caption : ''}`;
+  await sock.sendMessage(ownerJid, { ...buildPayload(type, buffer, node, caption), mentions: senderJid ? [senderJid] : [] });
   return true;
 }
 
+/** .cool : récupère la vue unique citée et l'envoie en privé au owner. */
 async function grabViewOnce(sock, msg) {
   const ctx = msg.message?.extendedTextMessage?.contextInfo;
-  const quotedMsg = ctx?.quotedMessage;
-  if (!quotedMsg) return false;
+  if (!ctx?.quotedMessage) return false;
 
   // 🛡️ Les vues uniques d'un super admin ne sont pas récupérables par les autres sessions.
   if (isQuotedShielded(sock, msg)) return false;
 
-  // Cache d'abord (média téléchargé à l'arrivée), citation en repli.
-  const cachedVO = ctx?.stanzaId ? viewOnceCache.get(ctx.stanzaId) : null;
-  const unwrapped = cachedVO?.message
-    || quotedMsg.viewOnceMessageV2?.message
-    || quotedMsg.viewOnceMessageV2Extension?.message
-    || quotedMsg.viewOnceMessage?.message
-    || quotedMsg;
-  const voImage = unwrapped?.imageMessage || null;
-  const voVideo = unwrapped?.videoMessage || null;
-  const voVoice = unwrapped?.audioMessage || null;
-
-  if (!cachedVO && !hasSource(voImage || voVideo || voVoice)) return false;
-
   const ownerJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : null;
-  const quotedSenderJid = ctx?.participant;
-  const senderTag = quotedSenderJid ? `@${quotedSenderJid.split('@')[0]}` : 'quelqu\'un';
+  if (!ownerJid) return false;
 
-  if (!ownerJid || (!voImage && !voVideo && !voVoice)) return false;
-
-  if (voImage) {
-    const buffer = await getBuffer(sock, cachedVO, 'image', voImage);
-    await sock.sendMessage(ownerJid, {
-      image: buffer,
-      caption: `👁️ Photo à vue unique récupérée, envoyée par ${senderTag} dans ${msg.key.remoteJid}${voImage.caption ? '\n\n' + voImage.caption : ''}`,
-      mentions: quotedSenderJid ? [quotedSenderJid] : [],
-    });
-  } else if (voVideo) {
-    const buffer = await getBuffer(sock, cachedVO, 'video', voVideo);
-    await sock.sendMessage(ownerJid, {
-      video: buffer,
-      caption: `👁️ Vidéo à vue unique récupérée, envoyée par ${senderTag} dans ${msg.key.remoteJid}${voVideo.caption ? '\n\n' + voVideo.caption : ''}`,
-      mentions: quotedSenderJid ? [quotedSenderJid] : [],
-    });
-  } else if (voVoice) {
-    const buffer = await getBuffer(sock, cachedVO, 'audio', voVoice);
-    await sock.sendMessage(ownerJid, {
-      audio: buffer,
-      mimetype: voVoice.mimetype || 'audio/ogg; codecs=opus',
-      ptt: true,
-      caption: `🎙️ Note vocale à vue unique récupérée, envoyée par ${senderTag} dans ${msg.key.remoteJid}`,
-      mentions: quotedSenderJid ? [quotedSenderJid] : [],
-    });
+  // Même logique de récupération que .adjib (utils/viewOnceRecover.js)
+  const res = await recover(sock, msg);
+  if (!res.ok) {
+    if (res.error === 'usage' || res.error === 'nomedia') return false;
+    await sock.sendMessage(msg.key.remoteJid, { text: `❌ Impossible de récupérer ce média (expiré ou déjà ouvert).${res.debug ? `\n\n🔎 Debug : ${res.debug}` : ''}` }, { quoted: msg });
+    return true;
   }
+
+  const quotedSenderJid = ctx.participant;
+  const senderTag = quotedSenderJid ? `@${quotedSenderJid.split('@')[0]}` : 'quelqu\'un';
+  const labels = { image: '👁️ Photo', video: '👁️ Vidéo', audio: '🎙️ Note vocale' };
+  const caption = `${labels[res.kind]} à vue unique récupérée, envoyée par ${senderTag} dans ${msg.key.remoteJid}${res.node.caption ? '\n\n' + res.node.caption : ''}`;
+  await sock.sendMessage(ownerJid, { ...buildPayload(res.kind, res.buffer, res.node, caption), mentions: quotedSenderJid ? [quotedSenderJid] : [] });
   return true;
 }
 
