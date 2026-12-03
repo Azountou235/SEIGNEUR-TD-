@@ -80,11 +80,22 @@ async function downloadChain(sock, sources) {
   return { buffer: buffer && buffer.length ? buffer : null, media, lastError };
 }
 
+// Détails de diagnostic ajoutés aux messages d'erreur (visibles directement dans WhatsApp).
+function diagnose(ci) {
+  try {
+    const st = viewOnceCache.stats();
+    const q = ci.quotedMessage ? Object.keys(ci.quotedMessage).join(',') : 'aucune';
+    return `\n• id demandé : ${ci.stanzaId || '?'}\n• vues uniques capturées par ce numéro : ${st.total}${st.recent.length ? ` (dernières : ${st.recent.join(', ')})` : ''}\n• contenu de la citation : ${q}`;
+  } catch (_) {
+    return '';
+  }
+}
+
 /**
  * Récupère la vue unique à laquelle `message` répond.
  * Retourne :
  *   { ok: true, kind, buffer, node }
- *   { ok: false, error: 'usage' | 'nomedia' | 'toobig' | 'download', debug }
+ *   { ok: false, error: 'usage' | 'nomedia' | 'toobig' | 'download' | 'stub', debug }
  */
 async function recover(sock, message) {
   const chatId = message.key.remoteJid;
@@ -102,6 +113,10 @@ async function recover(sock, message) {
     return { ok: true, kind: cached.type, buffer: cached.buffer, node };
   }
 
+  // WhatsApp n'a jamais livré le contenu de cette vue unique à ce bot (appareil de type web) :
+  // inutile d'essayer de télécharger, la citation a une clé vide.
+  if (!cached && viewOnceCache.isStub(ci.stanzaId)) return { ok: false, error: 'stub' };
+
   // 2) Sources possibles pour retrouver le média :
   //    - le message capturé dans le cache (avec sa clé d'origine)
   //    - la citation de la réponse
@@ -111,7 +126,7 @@ async function recover(sock, message) {
   if (ci.quotedMessage) sources.push({ key: baseKey, content: unwrap(ci.quotedMessage) });
 
   const usable = sources.map((x) => ({ ...x, media: findMedia(x.content) })).filter((x) => x.media);
-  if (!usable.length) return { ok: false, error: 'nomedia' };
+  if (!usable.length) return { ok: false, error: 'nomedia', debug: `aucun média dans la citation${diagnose(ci)}` };
   if (num(usable[0].media.node.fileLength) > MAX_BYTES) return { ok: false, error: 'toobig' };
 
   // 3) Téléchargement
@@ -121,7 +136,7 @@ async function recover(sock, message) {
     return {
       ok: false,
       error: 'download',
-      debug: `cache=${cached ? 'oui' : 'non'} • url=${hasUrl ? 'oui' : 'non'} • erreur=${String(lastError?.message || 'aucune').slice(0, 120)}`,
+      debug: `cache=${cached ? 'oui' : 'non'} • url=${hasUrl ? 'oui' : 'non'} • erreur=${String(lastError?.message || 'aucune').slice(0, 120)}${diagnose(ci)}`,
     };
   }
   return { ok: true, kind: media.kind, buffer, node: media.node };
