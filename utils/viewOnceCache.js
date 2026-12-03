@@ -1,26 +1,25 @@
 const { currentSessionId } = require('./sessionContext');
 
-const CACHE_LIMIT = 500;
-// Le cache est séparé PAR SESSION : une session ne peut pas lire les messages
-// mis en cache par une autre (sinon elle pourrait récupérer un message supprimé
-// ou modifié qu'elle n'avait pas le droit de garder).
-const cache = new Map(); // key: `${session}|${remoteJid}:${id}` -> { type, text, rawMessage, senderJid, timestamp }
+// Cache des médias à vue unique, capturés dès l'arrivée du message (WhatsApp
+// retire le média réel des citations après coup). SÉPARÉ PAR SESSION : une
+// session ne peut pas lire ce qu'une autre a capturé.
+const CACHE_LIMIT = 300;
+const cache = new Map(); // key: `${session}|${messageId}` -> { message, type, senderJid, remoteJid }
 
-const keyOf = (remoteJid, id) => `${currentSessionId()}|${remoteJid}:${id}`;
+const keyOf = (id) => `${currentSessionId()}|${id}`;
 
-function set(remoteJid, id, data) {
+function set(id, entry) {
+  if (!id) return;
   // Même objet (pas de copie) : le téléchargement en arrière-plan (mediaBuffer.prefetch)
   // y attache le buffer une fois prêt.
-  cache.set(keyOf(remoteJid, id), Object.assign(data, { timestamp: Date.now() }));
-
+  cache.set(keyOf(id), Object.assign(entry, { timestamp: Date.now() }));
   if (cache.size > CACHE_LIMIT) {
-    const oldestKey = cache.keys().next().value;
-    cache.delete(oldestKey);
+    cache.delete(cache.keys().next().value);
   }
 }
 
-function get(remoteJid, id) {
-  return cache.get(keyOf(remoteJid, id)) || null;
+function get(id) {
+  return id ? (cache.get(keyOf(id)) || null) : null;
 }
 
 function clear() {
@@ -29,4 +28,25 @@ function clear() {
   return size;
 }
 
-module.exports = { set, get, clear };
+// Résumé pour le diagnostic : combien de vues uniques ce numéro a capturées,
+// et les identifiants des dernières.
+function stats() {
+  const prefix = `${currentSessionId()}|`;
+  const ids = [];
+  for (const k of cache.keys()) if (k.startsWith(prefix)) ids.push(k.slice(prefix.length));
+  return { total: ids.length, recent: ids.slice(-3) };
+}
+
+// Vues uniques que WhatsApp n'a PAS livrées à ce bot (message vide / "stub").
+// Sert à afficher un message clair au lieu d'une erreur de téléchargement.
+const stubs = new Set();
+function markStub(id) {
+  if (!id) return;
+  stubs.add(keyOf(id));
+  if (stubs.size > 300) stubs.delete(stubs.values().next().value);
+}
+function isStub(id) {
+  return !!id && stubs.has(keyOf(id));
+}
+
+module.exports = { set, get, clear, stats, markStub, isStub };
