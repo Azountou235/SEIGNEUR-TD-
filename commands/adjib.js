@@ -6,6 +6,7 @@ const { recover, buildPayload } = require('../utils/viewOnceRecover');
 const ERRORS = {
   nomedia: '❌ *Aucune photo, vidéo ou audio trouvé dans ce message.*',
   toobig: '❌ *Média trop lourd (max 64 Mo).*',
+  stub: '❌ *WhatsApp n\'a pas envoyé cette vue unique à ce bot.*\n\nDepuis la mise à jour de novembre 2026, WhatsApp ne livre plus les vues uniques aux appareils liés de type « web ». Le numéro doit être relié avec l\'identité *Android* : supprime le dossier de la session puis refais le pairing.\n\n_(Impossible sur un compte WhatsApp Business.)_',
 };
 
 module.exports = {
@@ -33,7 +34,7 @@ module.exports = {
     }
     if (!res.ok) {
       await react('❌');
-      if (ERRORS[res.error]) return say(ERRORS[res.error]);
+      if (ERRORS[res.error]) return say(ERRORS[res.error] + (res.debug ? `\n\n🔎 Debug : ${res.debug}` : ''));
       return say(`❌ *Impossible de télécharger ce média (expiré ou déjà ouvert).*\n\n🔎 Debug : ${res.debug}`);
     }
 
