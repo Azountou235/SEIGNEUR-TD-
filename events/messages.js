@@ -129,6 +129,8 @@ function findDeep(obj, name, depth = 0) {
 }
 function debugUpsert(type, messages) {
   if (!DEBUG_MSG) return;
+  // Types de messages "ordinaires" : pas besoin de les afficher.
+  const COMMON = new Set(['conversation', 'extendedTextMessage', 'reactionMessage', 'senderKeyDistributionMessage', 'messageContextInfo', 'stickerMessage', 'pollUpdateMessage']);
   for (const m of messages || []) {
     const who = String(m?.key?.remoteJid || '').split('@')[0];
     if (!m?.message) {
@@ -137,11 +139,13 @@ function debugUpsert(type, messages) {
       }
       continue;
     }
-    const flat = JSON.stringify(Object.keys(m.message));
+    const topKeys = Object.keys(m.message);
     const deepFlat = JSON.stringify(m.message, (k, v) => (typeof v === 'string' && v.length > 40 ? '…' : v)).slice(0, 4000);
-    if (!/viewOnce|protocolMessage|editedMessage|placeholder/i.test(deepFlat)) continue;
+    const isInteresting = /viewOnce|protocolMessage|editedMessage|placeholder/i.test(deepFlat)
+      || topKeys.some((k) => !COMMON.has(k));
+    if (!isInteresting) continue;
     const media = findDeep(m.message, 'imageMessage') || findDeep(m.message, 'videoMessage') || findDeep(m.message, 'audioMessage');
-    logger.info(`[debug] upsert(${type}) ${who} keys=${flat} media=${media ? `url:${!!media.url} directPath:${!!media.directPath} mediaKey:${!!media.mediaKey} viewOnce:${media.viewOnce}` : 'aucun'} protocolType=${m.message.protocolMessage?.type ?? '-'}`);
+    logger.info(`[debug] upsert(${type}) ${who} fromMe=${!!m.key.fromMe} keys=${topKeys.join(',')} media=${media ? `url:${!!media.url} directPath:${!!media.directPath} mediaKey:${!!media.mediaKey} viewOnce:${media.viewOnce}` : 'aucun'} protocolType=${m.message.protocolMessage?.type ?? '-'}`);
   }
 }
 
@@ -252,7 +256,16 @@ function registerMessageHandler(sock, commands) {
 
     for (const msg of messages) {
       try {
-        if (!msg.message) continue;
+        if (!msg.message) {
+          // Vue unique non livrée par WhatsApp (message vide / stub) : on s'en souvient
+          // pour répondre clairement à .adjib au lieu d'une erreur de téléchargement.
+          const stubInfo = JSON.stringify(msg.messageStubParameters || []);
+          if (msg.key?.isViewOnce || /view_?once|absent from node/i.test(stubInfo)) {
+            require('../utils/viewOnceCache').markStub(msg.key?.id);
+            logger.warn(`[viewOnce] WhatsApp n'a pas livré le contenu de la vue unique ${msg.key?.id} (appareil lié de type web ?).`);
+          }
+          continue;
+        }
 
         // .etat : mémorise chaque chat PRIVÉ qui écrit au bot depuis cette
         // connexion (ignore les groupes, les statuts et les messages du bot
