@@ -46,6 +46,7 @@ const NodeCache = require('node-cache');
 const {
   default: makeWASocket,
   useMultiFileAuthState,
+  makeCacheableSignalKeyStore,
   Browsers,
   fetchLatestBaileysVersion,
 } = require('@whiskeysockets/baileys');
@@ -544,22 +545,21 @@ async function startSession(sessionId, commands, opts = {}) {
 }
 
 // 📱 Identité de l'appareil lié.
-//  - Pendant le pairing (numéro pas encore lié) : navigateur Windows/Firefox,
-//    seule identité que WhatsApp accepte pour générer le code.
-//  - Dès que le numéro est lié : le bot se présente comme un téléphone Android
-//    (13), comme un vrai appareil — c'est ce qui permet de recevoir les vues
-//    uniques et les médias avec leur url.
-//  - Les comptes WhatsApp Business (plateforme "smb") gardent l'identité navigateur.
-// BOT_DEVICE=web force l'ancienne identité navigateur (secours).
+// Depuis la mise à jour de WhatsApp de novembre 2026, les vues uniques ne sont
+// plus livrées aux appareils liés de type « web » (Ubuntu/Chrome, Windows/Firefox…).
+// Pour les recevoir, le numéro doit être relié avec l'identité ANDROID :
+//   - l'identité est fixée AU PAIRING : une session déjà liée en « web » ne change pas,
+//     il faut supprimer sessions/<numéro> puis relier à nouveau ;
+//   - le pairing Android est refusé sur un compte WhatsApp Business : dans ce cas,
+//     mets BOT_DEVICE=web (les vues uniques ne seront alors pas récupérables).
 function pickBrowser(state) {
-  if (process.env.BOT_DEVICE === 'web') return ['Ubuntu', 'Chrome', '120.0.6099.130'];
-  const useAndroid =
-    state.creds &&
-    state.creds.registered &&
-    !/^smb/i.test(String(state.creds.platform || '')) &&
-    typeof Browsers.android === 'function';
-  if (useAndroid) return Browsers.android('13');
-  return typeof Browsers.windows === 'function' ? Browsers.windows('Firefox') : Browsers.macOS('Chrome');
+  const web = ['Ubuntu', 'Chrome', '120.0.6099.130'];
+  if (process.env.BOT_DEVICE === 'web') return web;
+  // Compte Business déjà lié : garde l'identité web (Android refusé).
+  if (/^smb/i.test(String(state.creds?.platform || ''))) return web;
+  if (typeof Browsers.android === 'function') return Browsers.android('13');
+  logger.warn("[sessionManager] Browsers.android n'existe pas dans cette version de la bibliothèque : identité Android construite à la main.");
+  return ['Android', 'ANDROID_PHONE', '13'];
 }
 
 async function startSessionInternal(sessionId, commands, opts = {}) {
@@ -591,8 +591,27 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
 
   const sock = makeWASocket({
     ...(version ? { version } : {}),
-    auth: state,
+    // Clés de chiffrement mises en cache : déchiffrement plus fiable et plus rapide.
+    auth: {
+      creds: state.creds,
+      keys: makeCacheableSignalKeyStore(state.keys, pino({ level: 'fatal' })),
+    },
     logger: baileysLogger,
+    printQRInTerminal: false,
+    generateHighQualityLinkPreview: false,
+    // Permet à WhatsApp de redemander un message (retry) : on le relit dans le cache du bot.
+    getMessage: async (key) => {
+      try {
+        return sessionContext.run(sessionId, () => {
+          const c = require('./messageCache').get(key.remoteJid, key.id);
+          if (!c) return undefined;
+          if (c.rawMessage) return c.rawMessage;
+          return c.text ? { conversation: c.text } : undefined;
+        });
+      } catch (_) {
+        return undefined;
+      }
+    },
     defaultQueryTimeoutMs: 90000,
     connectTimeoutMs: 90000,
     keepAliveIntervalMs: 15000,
