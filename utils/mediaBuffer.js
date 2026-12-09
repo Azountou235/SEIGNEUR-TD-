@@ -10,6 +10,7 @@
  * Solution : télécharger le média dès son arrivée (prefetch) et le garder.
  */
 const { downloadMediaMessage, downloadContentFromMessage } = require('@whiskeysockets/baileys');
+const logger = require('./logger');
 
 const MAX_TOTAL_BYTES = 150 * 1024 * 1024; // budget mémoire global pour les buffers
 const queue = [];                          // entrées qui portent un buffer (ordre d'arrivée)
@@ -66,7 +67,11 @@ async function downloadContent(sock, type, content, key) {
  * Ne bloque jamais le traitement du message.
  */
 function prefetch(sock, entry, type, content, key, maxBytes = 25 * 1024 * 1024) {
-  if (!entry || !hasSource(content)) return null;
+  if (!entry) return null;
+  if (!hasSource(content)) {
+    logger.warn(`[mediaBuffer] ${type} reçu SANS url/directPath — impossible de le télécharger à l'arrivée.`);
+    return null;
+  }
   const declared = Number(content.fileLength?.toString?.() || content.fileLength || 0);
   if (declared && declared > maxBytes) return null;
 
@@ -80,7 +85,10 @@ function prefetch(sock, entry, type, content, key, maxBytes = 25 * 1024 * 1024) 
       }
       return entry.buffer || null;
     })
-    .catch(() => null)
+    .catch((e) => {
+      logger.warn(`[mediaBuffer] Téléchargement à l'arrivée échoué (${type}) : ${e?.message || e}`);
+      return null;
+    })
     .finally(() => { entry.bufferPromise = null; });
   return entry.bufferPromise;
 }
