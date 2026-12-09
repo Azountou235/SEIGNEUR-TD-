@@ -552,7 +552,9 @@ async function startSession(sessionId, commands, opts = {}) {
 // Variables optionnelles :
 //   BOT_DEVICE=android : Android dès le pairing (si les vues uniques n'arrivent toujours pas)
 //   BOT_DEVICE=web     : identité web partout (secours)
-const FORCE_ANDROID_PAIRING = true;
+// ⚠️ Laisse false : WhatsApp répond « bad-request » au code de pairing quand le numéro
+// n'est pas encore lié et que l'identité est Android. Android est utilisé dès que le numéro est lié.
+const FORCE_ANDROID_PAIRING = false;
 
 function pickBrowser(state) {
   const web = typeof Browsers.windows === 'function' ? Browsers.windows('Firefox') : Browsers.macOS('Chrome');
@@ -563,8 +565,7 @@ function pickBrowser(state) {
     logger.warn("[sessionManager] Browsers.android n'existe pas dans cette bibliothèque : identité web utilisée (les vues uniques ne seront pas livrées).");
     return web;
   }
-  // Android dès le pairing (nécessaire pour recevoir les vues uniques).
-  // Si le code de pairing est refusé, mets false ici (ou BOT_DEVICE=web).
+  // Android forcé dès le pairing (déconseillé : le code de pairing est refusé).
   if (FORCE_ANDROID_PAIRING || process.env.BOT_DEVICE === 'android') return Browsers.android('13');
 
   const useAndroid =
