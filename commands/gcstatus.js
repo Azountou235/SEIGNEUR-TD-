@@ -1,5 +1,5 @@
 // gcstatus.js — publie texte/image/vidéo/audio en STATUT DE GROUPE via
-// sock.sendGroupStatus() de @nyxcore/nyxcoresocket.
+// sock.sendGroupStatus() (absent de Baileys officiel).
 // Audio -> vidéo stylée "néon" : titre qui glisse puis oscille, sous-titre en
 // fondu, tags qui pulsent, waveform cyan, barre magenta + curseur doré + chrono.
 const fs = require('fs');
@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
-const { downloadContentFromMessage } = require('@nyxcore/nyxcoresocket');
+const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const { isOwner } = require('../utils/isOwner');
 const { ensureFfmpeg } = require('../utils/ffmpeg');
 
@@ -271,7 +271,7 @@ module.exports = {
 
     if (typeof sock.sendGroupStatus !== 'function') {
       await sock.sendMessage(jid, {
-        text: '❌ gcstatus : sendGroupStatus() est introuvable. Vérifie que @nyxcore/nyxcoresocket@0.3.1 est bien installé, puis redémarre le bot.',
+        text: '❌ gcstatus : sendGroupStatus() est introuvable. Cette commande n\'est pas disponible avec la bibliothèque Baileys officielle.',
       }, { quoted: msg });
       return;
     }
