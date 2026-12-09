@@ -1,4 +1,4 @@
-const { downloadContentFromMessage } = require('@nyxcore/nyxcoresocket');
+const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
