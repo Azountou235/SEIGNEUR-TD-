@@ -76,7 +76,7 @@ module.exports = {
 
     // WhatsApp n'a jamais livré cette vue unique au bot (appareil lié de type web)
     if (!cached && viewOnceCache.isStub(ci.stanzaId)) {
-      return say('❌ *WhatsApp n\'a pas envoyé cette vue unique à ce bot.*\n\nLe numéro doit être relié avec l\'identité *Android* : supprime le dossier de la session puis refais le pairing.\n\n_(Impossible sur un compte WhatsApp Business.)_');
+      return say('❌ *WhatsApp n\'a pas envoyé cette vue unique à ce bot.*\n\nLe bot doit tourner avec l\'identité *Android* : après le pairing, redémarre le bot et vérifie que la console affiche *Identité de l\'appareil : 13 / Android*, puis demande une *nouvelle* vue unique.\n\n_(Impossible sur un compte WhatsApp Business.)_');
     }
 
     // 2) Sources possibles pour retrouver le média :
