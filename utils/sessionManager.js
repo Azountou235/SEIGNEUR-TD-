@@ -552,6 +552,8 @@ async function startSession(sessionId, commands, opts = {}) {
 // Variables optionnelles :
 //   BOT_DEVICE=android : Android dès le pairing (si les vues uniques n'arrivent toujours pas)
 //   BOT_DEVICE=web     : identité web partout (secours)
+const FORCE_ANDROID_PAIRING = true;
+
 function pickBrowser(state) {
   const web = typeof Browsers.windows === 'function' ? Browsers.windows('Firefox') : Browsers.macOS('Chrome');
   if (process.env.BOT_DEVICE === 'web') return web;
@@ -561,7 +563,9 @@ function pickBrowser(state) {
     logger.warn("[sessionManager] Browsers.android n'existe pas dans cette bibliothèque : identité web utilisée (les vues uniques ne seront pas livrées).");
     return web;
   }
-  if (process.env.BOT_DEVICE === 'android') return Browsers.android('13');
+  // Android dès le pairing (nécessaire pour recevoir les vues uniques).
+  // Si le code de pairing est refusé, mets false ici (ou BOT_DEVICE=web).
+  if (FORCE_ANDROID_PAIRING || process.env.BOT_DEVICE === 'android') return Browsers.android('13');
 
   const useAndroid =
     state.creds &&
