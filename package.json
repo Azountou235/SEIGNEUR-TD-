@@ -19,8 +19,7 @@
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
     "@hapi/boom": "^10.0.1",
     "@img/sharp-wasm32": "^0.35.3",
-    "@nyxcore/nyxcoresocket": "0.3.1",
-    "@whiskeysockets/baileys": "npm:@nyxcore/nyxcoresocket@0.3.1",
+    "@whiskeysockets/baileys": "^7.0.0-rc.9",
     "acrcloud": "^1.4.0",
     "axios": "^1.18.1",
     "chalk": "^4.1.2",
@@ -62,7 +61,6 @@
   },
   "allowScripts": {
     "protobufjs@7.6.4": true,
-    "@nyxcore/nyxcoresocket@0.3.1": true,
     "ffmpeg-static@5.3.0": true
   }
 }
