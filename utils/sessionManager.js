@@ -544,22 +544,30 @@ async function startSession(sessionId, commands, opts = {}) {
   }
 }
 
-// 📱 Identité de l'appareil lié.
-// Depuis la mise à jour de WhatsApp de novembre 2026, les vues uniques ne sont
-// plus livrées aux appareils liés de type « web » (Ubuntu/Chrome, Windows/Firefox…).
-// Pour les recevoir, le numéro doit être relié avec l'identité ANDROID :
-//   - l'identité est fixée AU PAIRING : une session déjà liée en « web » ne change pas,
-//     il faut supprimer sessions/<numéro> puis relier à nouveau ;
-//   - le pairing Android est refusé sur un compte WhatsApp Business : dans ce cas,
-//     mets BOT_DEVICE=web (les vues uniques ne seront alors pas récupérables).
+// 📱 Identité de l'appareil lié (même logique que le socket qui fonctionne) :
+//  - numéro pas encore lié (pairing) : Windows/Firefox — identité qui donne un code valide ;
+//  - numéro lié : Android 13, pour que WhatsApp livre les vues uniques au bot
+//    (depuis novembre 2026 elles ne sont plus envoyées aux appareils de type « web ») ;
+//  - compte WhatsApp Business (plateforme « smb ») : Android refusé, on garde l'identité web.
+// Variables optionnelles :
+//   BOT_DEVICE=android : Android dès le pairing (si les vues uniques n'arrivent toujours pas)
+//   BOT_DEVICE=web     : identité web partout (secours)
 function pickBrowser(state) {
-  const web = ['Ubuntu', 'Chrome', '120.0.6099.130'];
+  const web = typeof Browsers.windows === 'function' ? Browsers.windows('Firefox') : Browsers.macOS('Chrome');
   if (process.env.BOT_DEVICE === 'web') return web;
-  // Compte Business déjà lié : garde l'identité web (Android refusé).
-  if (/^smb/i.test(String(state.creds?.platform || ''))) return web;
-  if (typeof Browsers.android === 'function') return Browsers.android('13');
-  logger.warn("[sessionManager] Browsers.android n'existe pas dans cette version de la bibliothèque : identité Android construite à la main.");
-  return ['Android', 'ANDROID_PHONE', '13'];
+
+  const hasAndroid = typeof Browsers.android === 'function';
+  if (!hasAndroid) {
+    logger.warn("[sessionManager] Browsers.android n'existe pas dans cette bibliothèque : identité web utilisée (les vues uniques ne seront pas livrées).");
+    return web;
+  }
+  if (process.env.BOT_DEVICE === 'android') return Browsers.android('13');
+
+  const useAndroid =
+    state.creds &&
+    state.creds.registered &&
+    !/^smb/i.test(String(state.creds.platform || ''));
+  return useAndroid ? Browsers.android('13') : web;
 }
 
 async function startSessionInternal(sessionId, commands, opts = {}) {
