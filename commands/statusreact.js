@@ -50,8 +50,9 @@ module.exports = {
       }
       settingsStore.set('autolikeMode', 'hasard');
       settingsStore.set('autolikeEmojiList', list);
+      settingsStore.set('autolikeIndex', 0); // la rotation repart du 1er emoji
       const enabled = settingsStore.get('autolike', false);
-      await sock.sendMessage(chatJid, { text: `✨ Liste hasard réglée sur : ${list.join(' ')}\n\nActuellement *${enabled ? 'ON' : 'OFF'}* — utilisez .statusreact on pour activer.` }, { quoted: msg });
+      await sock.sendMessage(chatJid, { text: `✨ Liste réglée sur : ${list.join(' ')}\n🔁 Les emojis sont utilisés dans l'ordre, un par statut, puis on revient au 1er.\n\nActuellement *${enabled ? 'ON' : 'OFF'}* — utilisez .statusreact on pour activer.` }, { quoted: msg });
       return;
     }
 
@@ -67,7 +68,7 @@ module.exports = {
 
     const enabled = settingsStore.get('autolike', false);
     await sock.sendMessage(chatJid, {
-      text: `😊 *Réaction auto aux statuts* : ${enabled ? 'ON ✅' : 'OFF ❌'} — mode ${describeMode()}\n\nUsage :\n.statusreact simple <emoji>\n.statusreact hasard <emoji1,emoji2,emoji3>\n.statusreact on\n.statusreact off`,
+      text: `😊 *Réaction auto aux statuts* : ${enabled ? 'ON ✅' : 'OFF ❌'} — mode ${describeMode()}\n\nUsage :\n.statusreact simple <emoji>\n.statusreact hasard <emoji1,emoji2,emoji3> (rotation dans l\'ordre)\n.statusreact on\n.statusreact off`,
     }, { quoted: msg });
 
     function describeMode() {
