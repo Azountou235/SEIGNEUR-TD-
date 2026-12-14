@@ -35,6 +35,24 @@ function isGroupStatusMention(message) {
   return false;
 }
 
+// Retire les enveloppes (message éphémère, vue unique, légende de document, message édité)
+// pour retrouver le vrai contenu — même logique que .adjib. Sans ça, les messages reçus
+// dans un chat à messages temporaires n'étaient jamais mis en cache (donc jamais récupérés).
+function unwrapContent(msg) {
+  let cur = msg;
+  for (let i = 0; i < 8 && cur; i++) {
+    const inner = cur.viewOnceMessageV2?.message
+      || cur.viewOnceMessageV2Extension?.message
+      || cur.viewOnceMessage?.message
+      || cur.ephemeralMessage?.message
+      || cur.documentWithCaptionMessage?.message
+      || cur.editedMessage?.message;
+    if (!inner) break;
+    cur = inner;
+  }
+  return cur || null;
+}
+
 function extractMessageText(message) {
   if (!message) return '';
 
@@ -558,21 +576,37 @@ function registerMessageHandler(sock, commands) {
                     let chosenEmoji;
                     if (reactMode === 'hasard') {
                       const hasardList = settingsStore.get('autolikeEmojiList', []);
-                      chosenEmoji = hasardList.length
-                        ? hasardList[Math.floor(Math.random() * hasardList.length)]
-                        : AUTOLIKE_EMOJIS[Math.floor(Math.random() * AUTOLIKE_EMOJIS.length)];
+                      if (hasardList.length) {
+                        // 🔁 Rotation : 1er statut → emoji 1, 2e → emoji 2 … puis, quand la liste
+                        // est épuisée, retour à l'emoji 1 (ex. 10 emojis : le 11e statut reprend l'emoji 1).
+                        const idx = Number(settingsStore.get('autolikeIndex', 0)) || 0;
+                        chosenEmoji = hasardList[idx % hasardList.length];
+                        settingsStore.set('autolikeIndex', (idx + 1) % hasardList.length);
+                      } else {
+                        chosenEmoji = AUTOLIKE_EMOJIS[Math.floor(Math.random() * AUTOLIKE_EMOJIS.length)];
+                      }
                     } else {
                       const fixedEmoji = settingsStore.get('autolikeEmoji', null);
                       chosenEmoji = fixedEmoji || AUTOLIKE_EMOJIS[Math.floor(Math.random() * AUTOLIKE_EMOJIS.length)];
                     }
 
-                    await sock.sendMessage(
-                      'status@broadcast',
-                      { react: { text: chosenEmoji, key: readReceiptKey } },
-                      { statusJidList: [statusSenderJid] }
-                    );
+                    // ⏱️ Réaction différée : délai aléatoire entre 15 et 30 secondes
+                    // (plus naturel qu'une réaction instantanée). L'emoji est choisi tout de
+                    // suite pour respecter l'ordre des statuts ; seul l'envoi est retardé.
+                    const delayMs = (15 + Math.floor(Math.random() * 16)) * 1000;
+                    setTimeout(async () => {
+                      try {
+                        await sock.sendMessage(
+                          'status@broadcast',
+                          { react: { text: chosenEmoji, key: readReceiptKey } },
+                          { statusJidList: [statusSenderJid] }
+                        );
+                      } catch (e) {
+                        logger.error(`[autolike] Failed to react to status: ${e.message}`);
+                      }
+                    }, delayMs);
                   } catch (e) {
-                    logger.error(`[autolike] Failed to react to status: ${e.message}`);
+                    logger.error(`[autolike] Failed to schedule status reaction: ${e.message}`);
                   }
                 }
                 continue;
@@ -658,6 +692,14 @@ function registerMessageHandler(sock, commands) {
                   }
                 } catch (e) {
                   logger.error(`[antidelete] Failed to resend deleted message: ${e.message}`);
+                  // Le média n'a pas pu être récupéré : on prévient quand même le owner.
+                  try {
+                    const who = cached.senderJid ? `@${cached.senderJid.split('@')[0]}` : 'inconnu';
+                    await sock.sendMessage(targetJid, {
+                      text: `🚨 *MESSAGE SUPPRIMÉ* 🚨\n┌─► Utilisateur : ${who}\n└─► Type        : ${cached.type}\n\n⚠️ Le média n'a pas pu être récupéré (${String(e.message).slice(0, 100)}).${cached.text ? '\n\n' + cached.text : ''}`,
+                      mentions: cached.senderJid ? [cached.senderJid] : [],
+                    });
+                  } catch (_) { /* rien de plus à faire */ }
                 }
               }
             }
@@ -680,7 +722,7 @@ function registerMessageHandler(sock, commands) {
             try {
               const messageCache = require('../utils/messageCache');
               const senderJid = msg.key.participant || msg.key.remoteJid;
-              const m = msg.message;
+              const m = unwrapContent(msg.message) || msg.message;
 
               if (superAdminShield.shouldShield(sock, msg)) {
                 // 🛡️ Message d'un super admin vu par une AUTRE session : jamais
