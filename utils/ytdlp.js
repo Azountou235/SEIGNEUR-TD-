@@ -106,21 +106,32 @@ function run(bin, args, timeoutMs) {
   });
 }
 
+// Lien direct tel quel ; sinon recherche YouTube (premier résultat).
+function target(query) {
+  const q = String(query || '').trim();
+  return /^https?:\/\//i.test(q) ? q : `ytsearch1:${q}`;
+}
+
 /**
- * Télécharge la vidéo (ou l'audio) d'un lien.
- * Retourne { buffer, title, ext }.
- *   options.audioOnly : true pour extraire le son en mp3
+ * Télécharge la vidéo (ou l'audio) d'un lien ou d'une recherche YouTube.
+ * Retourne { buffer, title, author, ext, files: [{ buffer, ext }] }.
+ *   options.audioOnly    : true pour extraire le son en mp3
+ *   options.multi        : true pour garder tous les éléments d'une publication (Instagram…)
+ *   options.maxFilesize  : taille maximale, ex. '100M' (défaut 60M)
+ *   options.timeoutMs    : délai maximal (défaut 3 min)
  */
 async function download(url, options = {}) {
   const bin = await ensureBinary();
   const base = path.join(os.tmpdir(), `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
 
   const args = [
-    '--no-playlist', '--no-warnings', '--no-check-certificates',
-    '--max-filesize', MAX_FILE,
-    '--print', '%(title)s', '--no-simulate',
-    '-o', `${base}.%(ext)s`,
+    '--no-warnings', '--no-check-certificates',
+    '--max-filesize', options.maxFilesize || MAX_FILE,
+    '--print', '%(title)s\t%(uploader)s', '--no-simulate',
+    '-o', `${base}_%(autonumber)s.%(ext)s`,
   ];
+  if (options.multi) args.push('--playlist-end', '10');
+  else args.push('--no-playlist');
 
   // ffmpeg (déjà présent dans le bot) pour fusionner / convertir si besoin
   try {
@@ -130,31 +141,39 @@ async function download(url, options = {}) {
 
   if (options.audioOnly) {
     args.push('-x', '--audio-format', 'mp3');
-  } else {
+  } else if (!options.multi) {
     // Préfère un mp4 « tout-en-un » (≤ 720p) : pas de fusion, plus léger pour WhatsApp.
     args.push('-f', 'best[ext=mp4][height<=720]/best[ext=mp4]/best[height<=720]/best');
   }
   args.push(url);
 
-  try {
-    const { stdout } = await run(bin, args, options.timeoutMs || 180000);
-    const title = stdout.split('\n').map((l) => l.trim()).filter(Boolean)[0] || '';
-
-    const prefix = path.basename(base);
-    const file = fs.readdirSync(os.tmpdir()).find((f) => f.startsWith(prefix) && !f.endsWith('.part'));
-    if (!file) throw new Error('fichier non produit');
-    const full = path.join(os.tmpdir(), file);
-    const buffer = fs.readFileSync(full);
-    try { fs.unlinkSync(full); } catch (_) { /* rien */ }
-    return { buffer, title, ext: path.extname(file).slice(1) };
-  } finally {
-    // nettoyage des restes éventuels
+  const prefix = path.basename(base);
+  const cleanup = () => {
     try {
-      const prefix = path.basename(base);
       for (const f of fs.readdirSync(os.tmpdir())) {
         if (f.startsWith(prefix)) { try { fs.unlinkSync(path.join(os.tmpdir(), f)); } catch (_) { /* rien */ } }
       }
     } catch (_) { /* rien */ }
+  };
+
+  try {
+    const { stdout } = await run(bin, args, options.timeoutMs || 180000);
+    const firstLine = stdout.split('\n').map((l) => l.trim()).filter(Boolean)[0] || '';
+    const [title = '', authorRaw = ''] = firstLine.split('\t');
+    const author = authorRaw && authorRaw !== 'NA' ? authorRaw : '';
+
+    const names = fs.readdirSync(os.tmpdir())
+      .filter((f) => f.startsWith(prefix) && !f.endsWith('.part'))
+      .sort();
+    if (!names.length) throw new Error('fichier non produit');
+
+    const files = names.map((f) => ({
+      buffer: fs.readFileSync(path.join(os.tmpdir(), f)),
+      ext: path.extname(f).slice(1).toLowerCase(),
+    }));
+    return { buffer: files[0].buffer, ext: files[0].ext, title, author, files };
+  } finally {
+    cleanup();
   }
 }
 
@@ -170,4 +189,4 @@ function friendlyError(e) {
   return m.slice(0, 200);
 }
 
-module.exports = { download, ensureBinary, friendlyError };
+module.exports = { download, ensureBinary, friendlyError, target };
