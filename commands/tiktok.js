@@ -1,35 +1,30 @@
-const axios = require('axios');
-const { NEXRAY_BASE } = require('../config/apis');
+const { download, friendlyError } = require('../utils/ytdlp');
+const { startProgress } = require('../utils/dhikrProgress');
 
 module.exports = {
   name: 'tiktok',
   aliases: ['tt'],
   execute: async (sock, msg, args) => {
     const chatJid = msg.key.remoteJid;
-    const url = args[0];
+    const url = (args[0] || '').trim();
 
-    if (!url || !/^https?:\/\//i.test(url)) {
+    if (!url || !/^https?:\/\/(?:[\w-]+\.)?tiktok\.com\//i.test(url)) {
       await sock.sendMessage(chatJid, {
         text: '🎵 Collez un lien TikTok après *.tiktok*.\n\nExemple : .tiktok https://vt.tiktok.com/xxxxx/',
       }, { quoted: msg });
       return;
     }
 
+    // Invocation + décompte 1, 2, 3 pendant le téléchargement
+    const progress = startProgress(sock, chatJid, msg);
     try {
-      const { data } = await axios.get(`${NEXRAY_BASE}/downloader/tiktok`, { params: { url } });
-
-      if (!data.status || !data.result?.data) {
-        await sock.sendMessage(chatJid, { text: '❌ Impossible de récupérer cette vidéo TikTok (lien invalide ou vidéo privée).' }, { quoted: msg });
-        return;
-      }
-
-      const { title, author, data: videoUrl, stats } = data.result;
-      const caption = `🎵 *TikTok*\n👤 ${author?.nickname || 'Inconnu'}${title && title !== '-' ? `\n📝 ${title}` : ''}${stats ? `\n❤️ ${stats.likes} · 💬 ${stats.comment} · 🔁 ${stats.share}` : ''}`;
-
-      const videoBuffer = (await axios.get(videoUrl, { responseType: 'arraybuffer' })).data;
-      await sock.sendMessage(chatJid, { video: videoBuffer, caption }, { quoted: msg });
+      const { buffer, title, author } = await download(url);
+      const caption = `🎵 *TikTok*${author ? `\n👤 ${author}` : ''}${title && title !== '-' ? `\n📝 ${title}` : ''}`;
+      await progress.ready(); // « Prêt 🎊🎉 »
+      await sock.sendMessage(chatJid, { video: buffer, caption, mimetype: 'video/mp4' }, { quoted: msg });
     } catch (e) {
-      await sock.sendMessage(chatJid, { text: `❌ Échec : ${e.message}` }, { quoted: msg });
+      await progress.fail();
+      await sock.sendMessage(chatJid, { text: `❌ Impossible de récupérer cette vidéo TikTok : ${friendlyError(e)}` }, { quoted: msg });
     }
   },
 };
