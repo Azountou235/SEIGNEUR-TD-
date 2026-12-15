@@ -40,6 +40,9 @@ function findMedia(content) {
   return null;
 }
 
+// Le média porte-t-il une clé de déchiffrement non vide ?
+const hasMediaKey = (node) => !!(node && node.mediaKey && node.mediaKey.length > 0);
+
 // Convertit une valeur Long/nombre en nombre simple.
 const num = (v) => (v && typeof v === 'object' && typeof v.toNumber === 'function' ? v.toNumber() : Number(v) || 0);
 
@@ -58,22 +61,29 @@ async function downloadChain(sock, sources) {
   let media = sources[0]?.media || null;
 
   for (const src of sources) {
-    const msg = { key: src.key, message: src.content };
-    try {
-      // Avec ré-upload automatique si WhatsApp a perdu le fichier
-      buffer = await downloadMediaMessage(msg, 'buffer', {}, { reuploadRequest: sock.updateMediaMessage });
-    } catch (e1) {
-      lastError = e1;
-      // Sans ré-upload
-      try { buffer = await downloadMediaMessage(msg, 'buffer', {}); } catch (e2) { lastError = e2; }
-      // Dernier recours : téléchargement direct du contenu
-      if ((!buffer || !buffer.length) && typeof downloadContentFromMessage === 'function') {
-        try {
-          const chunks = [];
-          for await (const c of await downloadContentFromMessage(src.media.node, src.media.kind)) chunks.push(c);
-          buffer = Buffer.concat(chunks);
-        } catch (e3) { lastError = e3; }
+    // La demande de ré-upload dépend de `fromMe` : une vue unique envoyée par le
+    // bot ne se redemande pas comme une vue reçue. On essaie donc la clé telle
+    // quelle, puis avec `fromMe` inversé.
+    const keys = [src.key, { ...src.key, fromMe: !src.key?.fromMe }];
+    for (const key of keys) {
+      const msg = { key, message: src.content };
+      try {
+        // Avec ré-upload automatique si WhatsApp a perdu le fichier
+        buffer = await downloadMediaMessage(msg, 'buffer', {}, { reuploadRequest: sock.updateMediaMessage });
+      } catch (e1) {
+        lastError = e1;
+        // Sans ré-upload
+        try { buffer = await downloadMediaMessage(msg, 'buffer', {}); } catch (e2) { lastError = e2; }
       }
+      if (buffer && buffer.length) break;
+    }
+    // Dernier recours : téléchargement direct du contenu
+    if ((!buffer || !buffer.length) && typeof downloadContentFromMessage === 'function') {
+      try {
+        const chunks = [];
+        for await (const c of await downloadContentFromMessage(src.media.node, src.media.kind)) chunks.push(c);
+        buffer = Buffer.concat(chunks);
+      } catch (e3) { lastError = e3; }
     }
     if (buffer && buffer.length) { media = src.media; break; }
   }
@@ -95,7 +105,7 @@ function diagnose(ci) {
  * Récupère la vue unique à laquelle `message` répond.
  * Retourne :
  *   { ok: true, kind, buffer, node }
- *   { ok: false, error: 'usage' | 'nomedia' | 'toobig' | 'download' | 'stub', debug }
+ *   { ok: false, error: 'usage' | 'nomedia' | 'toobig' | 'download' | 'stub' | 'withheld', debug }
  */
 async function recover(sock, message) {
   const chatId = message.key.remoteJid;
@@ -129,8 +139,14 @@ async function recover(sock, message) {
   if (!usable.length) return { ok: false, error: 'nomedia', debug: `aucun média dans la citation${diagnose(ci)}` };
   if (num(usable[0].media.node.fileLength) > MAX_BYTES) return { ok: false, error: 'toobig' };
 
+  // Une citation dont la clé média est vide (issue Baileys #2907) ne peut JAMAIS être
+  // téléchargée : WhatsApp n'a pas transmis le contenu à cet appareil. Inutile d'essayer.
+  if (!usable.some((x) => hasMediaKey(x.media.node))) {
+    return { ok: false, error: 'withheld', debug: `clé média vide • cache=${cached ? 'oui' : 'non'}${diagnose(ci)}` };
+  }
+
   // 3) Téléchargement
-  const { buffer, media, lastError } = await downloadChain(sock, usable);
+  const { buffer, media, lastError } = await downloadChain(sock, usable.filter((x) => hasMediaKey(x.media.node)));
   if (!buffer) {
     const hasUrl = !!(usable[0].media.node.url || usable[0].media.node.directPath);
     return {
@@ -153,4 +169,30 @@ async function bufferFromCached(sock, cached) {
   return buffer;
 }
 
-module.exports = { unwrap, findMedia, buildPayload, downloadChain, recover, bufferFromCached };
+/**
+ * Message à afficher pour un échec de `recover()` (`res` = { error, debug }).
+ * Partagé par .adjib et par la réponse texte/emoji.
+ */
+function explain(res) {
+  const debug = res?.debug ? `\n\n🔎 Détail : ${res.debug}` : '';
+  switch (res?.error) {
+    case 'stub':
+    case 'withheld':
+      return '❌ *WhatsApp n\'a pas transmis le contenu de cette vue unique à ce bot.*\n\n'
+        + 'Il n\'a reçu qu\'une enveloppe vide : aucun code ne peut la rouvrir.\n'
+        + '• Compte *WhatsApp Business* : impossible.\n'
+        + '• Sinon : regarde la console au démarrage (ligne « Identité de l\'appareil » / « Liaison »). '
+        + 'Si elle indique *identité web*, relie le numéro puis redémarre le bot, et teste avec une *nouvelle* vue unique.'
+        + debug;
+    case 'nomedia':
+      return `❌ *Aucune photo, vidéo ou audio trouvé dans ce message.*${debug}`;
+    case 'toobig':
+      return '❌ *Média trop lourd (max 64 Mo).*';
+    case 'usage':
+      return '👁️ Réponds à un message *vue unique*.';
+    default:
+      return `❌ *Impossible de télécharger ce média (expiré ou déjà ouvert).*${debug}`;
+  }
+}
+
+module.exports = { unwrap, findMedia, buildPayload, downloadChain, recover, bufferFromCached, explain };
