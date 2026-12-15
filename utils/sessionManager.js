@@ -568,11 +568,17 @@ function pickBrowser(state) {
   // Android forcé dès le pairing (déconseillé : le code de pairing est refusé).
   if (FORCE_ANDROID_PAIRING || process.env.BOT_DEVICE === 'android') return Browsers.android('13');
 
-  const useAndroid =
-    state.creds &&
-    state.creds.registered &&
-    !/^smb/i.test(String(state.creds.platform || ''));
+  const useAndroid = isLinked(state.creds) && !/^smb/i.test(String(state.creds.platform || ''));
   return useAndroid ? Browsers.android('13') : web;
+}
+
+// Le numéro est-il déjà lié ? Baileys n'écrit `creds.registered = true` QUE lors d'une
+// liaison par CODE (Socket/messages-recv.js, notification link_code_companion_reg).
+// Une liaison par QR laisse `registered` à false, mais écrit `creds.me` et `creds.account`
+// dès le pair-success (Utils/validate-connection.js). Tester seulement `registered`
+// laissait donc les sessions liées par QR en identité web pour toujours.
+function isLinked(creds) {
+  return !!(creds && creds.me?.id && (creds.registered || creds.account));
 }
 
 async function startSessionInternal(sessionId, commands, opts = {}) {
@@ -600,6 +606,7 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
   const version = await getWaVersion();
   const browser = pickBrowser(state);
   logger.info(`[${sessionId}] Identité de l'appareil : ${browser.join(' / ')}`);
+  logger.info(`[${sessionId}] Liaison : registered=${!!state.creds.registered} • account=${!!state.creds.account} • me=${!!state.creds.me?.id} • plateforme=${state.creds.platform || 'inconnue'} → ${/android/i.test(browser[1] || '') ? 'identité Android' : 'identité web'}`);
   const baileysLogger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'silent' });
 
   const sock = makeWASocket({
