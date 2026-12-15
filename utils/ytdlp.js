@@ -16,6 +16,9 @@ const { execFile } = require('child_process');
 const axios = require('axios');
 const logger = require('./logger');
 
+// Numéro de version affiché dans les messages d'erreur : permet de vérifier que la bonne version est active.
+const VERSION = 'v4-cookies';
+
 const BIN_DIR = path.join(process.cwd(), 'bin');
 const REFRESH_MS = 3 * 24 * 60 * 60 * 1000; // re-télécharge yt-dlp tous les 3 jours
 const MAX_FILE = '60M';                       // taille maximale d'un média
@@ -207,7 +210,7 @@ function friendlyError(e) {
   else if (/unable to extract|cannot parse|no video formats/i.test(m)) text = "la plateforme a changé son fonctionnement ; réessaie plus tard (le programme se met à jour tous les 3 jours).";
   else if (/timed out|timeout/i.test(m)) text = 'le téléchargement a pris trop de temps.';
   else text = 'erreur inattendue.';
-  return `${text}\n🔎 ${m.replace(/\s+/g, ' ').slice(0, 220)}`;
+  return `${text}\n🔎 ${m.replace(/\s+/g, ' ').slice(0, 220)}\n🧩 ytdlp ${VERSION}`;
 }
 
 module.exports = { download, ensureBinary, friendlyError, target };
