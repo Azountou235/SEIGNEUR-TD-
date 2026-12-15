@@ -187,6 +187,7 @@ async function processEdit(sock, msg, originalKey, editedMessage) {
       const cached = superAdminShield.isMarkedShielded(originalKey?.id)
         ? null
         : messageCache.get(msg.key.remoteJid, originalKey?.id);
+      logger.info(`[antiedit] modification reçue (${originalKey.id}) — antiedit on — message en cache : ${cached ? 'oui' : 'non'}`);
 
       const dest = settingsStore.get('antieditDest', 'p');
       const targetJid = dest === 'g'
@@ -263,6 +264,82 @@ async function processEdit(sock, msg, originalKey, editedMessage) {
     const c = messageCache.get(msg.key.remoteJid, originalKey.id);
     if (c && newText) c.text = newText;
   } catch (e) { /* cache indisponible : sans importance */ }
+}
+
+// 🗑️ Anti-suppression. Appelé par les DEUX chemins : `messages.upsert` (protocolMessage
+// REVOKE) et `messages.update` (Baileys 7 y signale aussi la suppression : message=null +
+// stub REVOKE). Un anti-doublon évite la double alerte.
+const seenRevokes = new Map(); // `${session}|${id}` -> timestamp
+
+async function processRevoke(sock, msg, originalKey) {
+  if (!originalKey?.id) return;
+  const dedupeKey = `${sock.user?.id || ''}|${originalKey.id}`;
+  if (seenRevokes.has(dedupeKey)) return;
+  seenRevokes.set(dedupeKey, Date.now());
+  if (seenRevokes.size > 500) seenRevokes.delete(seenRevokes.keys().next().value);
+
+  const enabled = settingsStore.get('antidelete', false);
+  const { jidNormalizedUser } = require('@whiskeysockets/baileys');
+  const messageCache = require('../utils/messageCache');
+  const cached = superAdminShield.isMarkedShielded(originalKey.id)
+    ? null
+    : messageCache.get(msg.key.remoteJid, originalKey.id);
+  // Trace visible dans la console : dit tout de suite pourquoi rien n'est renvoyé.
+  logger.info(`[antidelete] suppression reçue (${originalKey.id}) — antidelete ${enabled ? 'on' : 'off'} — message en cache : ${cached ? 'oui' : 'non'}`);
+  if (!enabled) return;
+
+  const dest = settingsStore.get('antideleteDest', 'p');
+  const targetJid = dest === 'g'
+    ? msg.key.remoteJid
+    : (sock.user?.id ? jidNormalizedUser(sock.user.id) : msg.key.remoteJid);
+
+  if (cached) {
+    try {
+      const senderTag = cached.senderJid ? `@${cached.senderJid.split('@')[0]}` : 'inconnu';
+      const TYPE_LABELS = { text: 'Texte', image: 'Image', video: 'Vidéo', audio: 'Audio', sticker: 'Sticker' };
+      const typeLabel = TYPE_LABELS[cached.type] || cached.type;
+      const header = `🚨 *ATTENTION MESSAGE SUPPRIMÉ* 🚨\n┌─► Utilisateur : ${senderTag}\n├─► Action      : Suppression directe\n├─► Statut      : Intercepté par TOUMAÏ MD 👁️\n└─► Type        : ${typeLabel}`;
+      const locationLine = dest === 'p' ? `\n📍 ${await getLocationLabel(sock, msg.key.remoteJid)}` : '';
+      const mentions = cached.senderJid ? [cached.senderJid] : [];
+
+      if (cached.type === 'text') {
+        await sock.sendMessage(targetJid, {
+          text: `${header}${locationLine}\n\n${cached.text}`,
+          mentions,
+        });
+      } else if (cached.type === 'image' || cached.type === 'video') {
+        const buffer = await mediaBuffer.getBuffer(sock, cached, cached.type, cached.rawMessage[`${cached.type}Message`]);
+        const payload = cached.type === 'image' ? { image: buffer } : { video: buffer };
+        await sock.sendMessage(targetJid, {
+          ...payload,
+          caption: `${header}${locationLine}${cached.text ? '\n\n' + cached.text : ''}`,
+          mentions,
+        });
+      } else if (cached.type === 'audio') {
+        await sock.sendMessage(targetJid, { text: `${header}${locationLine}`, mentions });
+        const buffer = await mediaBuffer.getBuffer(sock, cached, 'audio', cached.rawMessage.audioMessage);
+        await sock.sendMessage(targetJid, {
+          audio: buffer,
+          ptt: cached.ptt,
+          mimetype: cached.rawMessage.audioMessage?.mimetype || 'audio/ogg; codecs=opus',
+        });
+      } else if (cached.type === 'sticker') {
+        await sock.sendMessage(targetJid, { text: `${header}${locationLine}`, mentions });
+        const buffer = await mediaBuffer.getBuffer(sock, cached, 'sticker', cached.rawMessage.stickerMessage);
+        await sock.sendMessage(targetJid, { sticker: buffer });
+      }
+    } catch (e) {
+      logger.error(`[antidelete] Failed to resend deleted message: ${e.message}`);
+      // Le média n'a pas pu être récupéré : on prévient quand même le owner.
+      try {
+        const who = cached.senderJid ? `@${cached.senderJid.split('@')[0]}` : 'inconnu';
+        await sock.sendMessage(targetJid, {
+          text: `🚨 *MESSAGE SUPPRIMÉ* 🚨\n┌─► Utilisateur : ${who}\n└─► Type        : ${cached.type}\n\n⚠️ Le média n'a pas pu être récupéré (${String(e.message).slice(0, 100)}).${cached.text ? '\n\n' + cached.text : ''}`,
+          mentions: cached.senderJid ? [cached.senderJid] : [],
+        });
+      } catch (_) { /* rien de plus à faire */ }
+    }
+  }
 }
 
 const COMMAND_TIMEOUT_MS = 3 * 60 * 1000; // 3 minutes max par commande
@@ -648,67 +725,7 @@ function registerMessageHandler(sock, commands) {
               }
               continue;
             }
-            if (settingsStore.get('antidelete', false)) {
-              const { jidNormalizedUser } = require('@whiskeysockets/baileys');
-              const messageCache = require('../utils/messageCache');
-              const originalKey = msg.message.protocolMessage.key;
-              const cached = superAdminShield.isMarkedShielded(originalKey?.id)
-                ? null
-                : messageCache.get(msg.key.remoteJid, originalKey?.id);
-
-              const dest = settingsStore.get('antideleteDest', 'p');
-              const targetJid = dest === 'g'
-                ? msg.key.remoteJid
-                : (sock.user?.id ? jidNormalizedUser(sock.user.id) : msg.key.remoteJid);
-
-              if (cached) {
-                try {
-                  const senderTag = cached.senderJid ? `@${cached.senderJid.split('@')[0]}` : 'inconnu';
-                  const TYPE_LABELS = { text: 'Texte', image: 'Image', video: 'Vidéo', audio: 'Audio', sticker: 'Sticker' };
-                  const typeLabel = TYPE_LABELS[cached.type] || cached.type;
-                  const header = `🚨 *ATTENTION MESSAGE SUPPRIMÉ* 🚨\n┌─► Utilisateur : ${senderTag}\n├─► Action      : Suppression directe\n├─► Statut      : Intercepté par TOUMAÏ MD 👁️\n└─► Type        : ${typeLabel}`;
-                  const locationLine = dest === 'p' ? `\n📍 ${await getLocationLabel(sock, msg.key.remoteJid)}` : '';
-                  const mentions = cached.senderJid ? [cached.senderJid] : [];
-
-                  if (cached.type === 'text') {
-                    await sock.sendMessage(targetJid, {
-                      text: `${header}${locationLine}\n\n${cached.text}`,
-                      mentions,
-                    });
-                  } else if (cached.type === 'image' || cached.type === 'video') {
-                    const buffer = await mediaBuffer.getBuffer(sock, cached, cached.type, cached.rawMessage[`${cached.type}Message`]);
-                    const payload = cached.type === 'image' ? { image: buffer } : { video: buffer };
-                    await sock.sendMessage(targetJid, {
-                      ...payload,
-                      caption: `${header}${locationLine}${cached.text ? '\n\n' + cached.text : ''}`,
-                      mentions,
-                    });
-                  } else if (cached.type === 'audio') {
-                    await sock.sendMessage(targetJid, { text: `${header}${locationLine}`, mentions });
-                    const buffer = await mediaBuffer.getBuffer(sock, cached, 'audio', cached.rawMessage.audioMessage);
-                    await sock.sendMessage(targetJid, {
-                      audio: buffer,
-                      ptt: cached.ptt,
-                      mimetype: cached.rawMessage.audioMessage?.mimetype || 'audio/ogg; codecs=opus',
-                    });
-                  } else if (cached.type === 'sticker') {
-                    await sock.sendMessage(targetJid, { text: `${header}${locationLine}`, mentions });
-                    const buffer = await mediaBuffer.getBuffer(sock, cached, 'sticker', cached.rawMessage.stickerMessage);
-                    await sock.sendMessage(targetJid, { sticker: buffer });
-                  }
-                } catch (e) {
-                  logger.error(`[antidelete] Failed to resend deleted message: ${e.message}`);
-                  // Le média n'a pas pu être récupéré : on prévient quand même le owner.
-                  try {
-                    const who = cached.senderJid ? `@${cached.senderJid.split('@')[0]}` : 'inconnu';
-                    await sock.sendMessage(targetJid, {
-                      text: `🚨 *MESSAGE SUPPRIMÉ* 🚨\n┌─► Utilisateur : ${who}\n└─► Type        : ${cached.type}\n\n⚠️ Le média n'a pas pu être récupéré (${String(e.message).slice(0, 100)}).${cached.text ? '\n\n' + cached.text : ''}`,
-                      mentions: cached.senderJid ? [cached.senderJid] : [],
-                    });
-                  } catch (_) { /* rien de plus à faire */ }
-                }
-              }
-            }
+            await processRevoke(sock, msg, msg.message.protocolMessage.key);
             continue;
           }
 
@@ -1200,6 +1217,13 @@ if (workType === 'private' && !msg.key.fromMe) {
         const { key, update } = item || {};
         if (DEBUG_MSG && (update?.message || update?.messageStubType)) {
           logger.info(`[debug] update ${String(key?.remoteJid || '').split('@')[0]} updateKeys=${Object.keys(update || {}).join(',')} messageKeys=${Object.keys(update?.message || {}).join(',') || '-'} stub=${update?.messageStubType ?? '-'}`);
+        }
+        // 🗑️ Suppression signalée par messages.update (Baileys 7 : message=null + stub REVOKE).
+        const REVOKE_STUB = proto.WebMessageInfo?.StubType?.REVOKE ?? 1;
+        if (update?.messageStubType === REVOKE_STUB && update.message === null
+          && key?.remoteJid && key.remoteJid !== 'status@broadcast') {
+          await processRevoke(sock, { key }, key);
+          continue;
         }
         const edited = update?.message?.editedMessage?.message
           || update?.message?.protocolMessage?.editedMessage;
