@@ -397,6 +397,10 @@ function registerMessageHandler(sock, commands) {
                 await sock.sendMessage(botPrivJid2, viewOnceRecover.buildPayload(res.kind, res.buffer, res.node, ''));
               } else if (!res.ok) {
                 logger.warn(`[Emoji Reply VU] récupération impossible (${res.error})${res.debug ? ' — ' + res.debug : ''}`);
+                // Jamais de silence : le owner est prévenu en privé avec la raison.
+                if (botPrivJid2) {
+                  await sock.sendMessage(botPrivJid2, { text: viewOnceRecover.explain(res) }).catch(() => {});
+                }
               }
             }
           }
@@ -594,6 +598,7 @@ function registerMessageHandler(sock, commands) {
                     // (plus naturel qu'une réaction instantanée). L'emoji est choisi tout de
                     // suite pour respecter l'ordre des statuts ; seul l'envoi est retardé.
                     const delayMs = (15 + Math.floor(Math.random() * 16)) * 1000;
+                    logger.info(`[autolike] statut ${msg.key.id} : réaction ${chosenEmoji} programmée dans ${Math.round(delayMs / 1000)} s.`);
                     setTimeout(async () => {
                       try {
                         await sock.sendMessage(
@@ -601,6 +606,7 @@ function registerMessageHandler(sock, commands) {
                           { react: { text: chosenEmoji, key: readReceiptKey } },
                           { statusJidList: [statusSenderJid] }
                         );
+                        logger.info(`[autolike] statut ${msg.key.id} : réaction ${chosenEmoji} envoyée.`);
                       } catch (e) {
                         logger.error(`[autolike] Failed to react to status: ${e.message}`);
                       }
