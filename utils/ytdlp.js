@@ -145,7 +145,14 @@ async function download(url, options = {}) {
     // Préfère un mp4 « tout-en-un » (≤ 720p) : pas de fusion, plus léger pour WhatsApp.
     args.push('-f', 'best[ext=mp4][height<=720]/best[ext=mp4]/best[height<=720]/best');
   }
-  args.push(url);
+  // 🍪 Cookies (optionnel) : si un fichier cookies.txt existe à la racine du bot, il est utilisé.
+  // Nécessaire pour Instagram, et souvent pour YouTube depuis un serveur.
+  const cookies = process.env.YTDLP_COOKIES || path.join(process.cwd(), 'cookies.txt');
+  if (fs.existsSync(cookies)) args.push('--cookies', cookies);
+
+  // YouTube a besoin d'un moteur JavaScript pour décoder ses liens : on utilise Node (déjà présent).
+  const isYoutube = /^ytsearch|youtube\.com|youtu\.be/i.test(url);
+  const youtubeArgs = isYoutube ? ['--js-runtimes', `node:${process.execPath}`] : [];
 
   const prefix = path.basename(base);
   const cleanup = () => {
@@ -157,7 +164,18 @@ async function download(url, options = {}) {
   };
 
   try {
-    const { stdout } = await run(bin, args, options.timeoutMs || 180000);
+    let result;
+    try {
+      result = await run(bin, [...args, ...youtubeArgs, url], options.timeoutMs || 180000);
+    } catch (e) {
+      // Version de yt-dlp qui ne connaît pas l'option : on réessaie sans elle.
+      if (youtubeArgs.length && /no such option|unrecognized arguments/i.test(e.message)) {
+        result = await run(bin, [...args, url], options.timeoutMs || 180000);
+      } else {
+        throw e;
+      }
+    }
+    const { stdout } = result;
     const firstLine = stdout.split('\n').map((l) => l.trim()).filter(Boolean)[0] || '';
     const [title = '', authorRaw = ''] = firstLine.split('\t');
     const author = authorRaw && authorRaw !== 'NA' ? authorRaw : '';
@@ -177,16 +195,19 @@ async function download(url, options = {}) {
   }
 }
 
-// Traduit les erreurs de yt-dlp en message clair pour l'utilisateur.
+// Traduit les erreurs de yt-dlp en message clair, avec le détail technique en dessous.
 function friendlyError(e) {
   const m = String(e?.message || e);
-  if (/ENOENT|EACCES|spawn/i.test(m)) return "le programme de téléchargement n'a pas pu être lancé sur ce serveur.";
-  if (/login|log in|private|cookies|age|sign in|confirm you/i.test(m)) return 'vidéo privée, réservée aux connectés, ou bloquée pour ce serveur.';
-  if (/unsupported url/i.test(m)) return "ce lien n'est pas pris en charge.";
-  if (/max-filesize|larger than/i.test(m)) return 'la vidéo est trop lourde (max 60 Mo).';
-  if (/unable to extract|cannot parse|no video formats/i.test(m)) return "la plateforme a changé son fonctionnement ; réessaie plus tard (le programme se met à jour tous les 3 jours).";
-  if (/timed out|timeout/i.test(m)) return 'le téléchargement a pris trop de temps.';
-  return m.slice(0, 200);
+  let text;
+  if (/ENOENT|EACCES|spawn/i.test(m)) text = "le programme de téléchargement n'a pas pu être lancé sur ce serveur.";
+  else if (/sign in to confirm|not a bot/i.test(m)) text = "YouTube bloque ce serveur (« confirme que tu n'es pas un robot »). Il faut ajouter un fichier cookies.txt.";
+  else if (/login|log in|private|cookies|rate-limit|age|sign in/i.test(m)) text = 'contenu privé, ou connexion requise (ajoute un fichier cookies.txt pour Instagram).';
+  else if (/unsupported url/i.test(m)) text = "ce lien n'est pas pris en charge.";
+  else if (/max-filesize|larger than/i.test(m)) text = 'la vidéo est trop lourde.';
+  else if (/unable to extract|cannot parse|no video formats/i.test(m)) text = "la plateforme a changé son fonctionnement ; réessaie plus tard (le programme se met à jour tous les 3 jours).";
+  else if (/timed out|timeout/i.test(m)) text = 'le téléchargement a pris trop de temps.';
+  else text = 'erreur inattendue.';
+  return `${text}\n🔎 ${m.replace(/\s+/g, ' ').slice(0, 220)}`;
 }
 
 module.exports = { download, ensureBinary, friendlyError, target };
