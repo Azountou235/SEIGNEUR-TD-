@@ -1,6 +1,6 @@
-// .audio — recherche et télécharge l'audio d'une vidéo YouTube
-const axios = require('axios');
-const { KEITH_BASE } = require('../config/apis');
+// .audio — recherche et télécharge l'audio d'une vidéo YouTube (sans API externe)
+const { download, friendlyError, target } = require('../utils/ytdlp');
+const { startProgress } = require('../utils/dhikrProgress');
 
 module.exports = {
   name: 'audio',
@@ -12,35 +12,18 @@ module.exports = {
       await sock.sendMessage(jid, { text: '🎵 *AUDIO*\n\nExemple :\n.audio Shape of You' }, { quoted: msg });
       return;
     }
-    let wait;
+
+    // Invocation + décompte 1, 2, 3 pendant le téléchargement
+    const progress = startProgress(sock, jid, msg);
     try {
-      wait = await sock.sendMessage(jid, { text: '🔍 Recherche en cours...' }, { quoted: msg });
-      let videoUrl, title;
-      if (/youtu\.be|youtube\.com/i.test(query)) {
-        videoUrl = query;
-        title = 'Audio YouTube';
-      } else {
-        const { data } = await axios.get(`${KEITH_BASE}/search/yts?query=${encodeURIComponent(query)}`);
-        const results = data?.result;
-        if (!Array.isArray(results) || results.length === 0) {
-          await sock.sendMessage(jid, { text: '❌ Aucun résultat trouvé.', edit: wait.key });
-          return;
-        }
-        videoUrl = results[0].url;
-        title = results[0].title;
-      }
-      await sock.sendMessage(jid, { text: `🎧 Téléchargement...\n\n*${title}*`, edit: wait.key });
-      const { data: dl } = await axios.get(`${KEITH_BASE}/download/audio?url=${encodeURIComponent(videoUrl)}`);
-      const audioUrl = dl?.result;
-      if (!audioUrl) throw new Error("Impossible de récupérer l'audio.");
-      const fileName = (title + '.mp3').replace(/[\\/:*?"<>|]/g, '');
-      await sock.sendMessage(jid, { audio: { url: audioUrl }, mimetype: 'audio/mpeg', fileName, ptt: false }, { quoted: msg });
-      await sock.sendMessage(jid, { text: `✅ Téléchargé avec succès\n\n🎵 *${title}*`, edit: wait.key });
-    } catch (error) {
-      console.error('[AUDIO ERROR]', error);
-      const text = `❌ Échec du téléchargement audio.\n\n${error.message}`;
-      if (wait) await sock.sendMessage(jid, { text, edit: wait.key });
-      else await sock.sendMessage(jid, { text }, { quoted: msg });
+      const { buffer, title } = await download(target(query), { audioOnly: true });
+      const fileName = `${(title || 'audio').replace(/[\\/:*?"<>|]/g, '').trim() || 'audio'}.mp3`;
+      await progress.ready(); // « Prêt 🎊🎉 »
+      await sock.sendMessage(jid, { audio: buffer, mimetype: 'audio/mpeg', fileName, ptt: false }, { quoted: msg });
+      await sock.sendMessage(jid, { text: `✅ Téléchargé avec succès\n\n🎵 *${title || 'Audio'}*` }, { quoted: msg });
+    } catch (e) {
+      await progress.fail();
+      await sock.sendMessage(jid, { text: `❌ Échec du téléchargement audio : ${friendlyError(e)}` }, { quoted: msg });
     }
   },
 };
