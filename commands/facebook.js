@@ -1,4 +1,5 @@
 const { download, friendlyError } = require('../utils/ytdlp');
+const { startProgress } = require('../utils/dhikrProgress');
 
 // Liens acceptés : facebook.com, fb.watch, m.facebook.com, fb.com …
 const FB_LINK = /^https?:\/\/(?:[\w-]+\.)?(?:facebook\.com|fb\.watch|fb\.com)\//i;
@@ -17,16 +18,15 @@ module.exports = {
       return;
     }
 
-    const react = (e) => sock.sendMessage(chatJid, { react: { text: e, key: msg.key } }).catch(() => {});
-    await react('⏳');
-
+    // Invocation + décompte 1, 2, 3 pendant le téléchargement
+    const progress = startProgress(sock, chatJid, msg);
     try {
       // Téléchargement direct avec yt-dlp (plus aucune API externe)
       const { buffer, title } = await download(url);
+      await progress.ready(); // « Prêt 🎊🎉 »
       await sock.sendMessage(chatJid, { video: buffer, caption: title || '📘 Facebook', mimetype: 'video/mp4' }, { quoted: msg });
-      await react('✅');
     } catch (e) {
-      await react('❌');
+      await progress.fail();
       await sock.sendMessage(chatJid, { text: `❌ Impossible de récupérer cette vidéo Facebook : ${friendlyError(e)}` }, { quoted: msg });
     }
   },
