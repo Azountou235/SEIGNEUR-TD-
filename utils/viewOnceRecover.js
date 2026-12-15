@@ -47,7 +47,7 @@ const hasMediaKey = (node) => !!(node && node.mediaKey && node.mediaKey.length >
 const num = (v) => (v && typeof v === 'object' && typeof v.toNumber === 'function' ? v.toNumber() : Number(v) || 0);
 
 // Prépare le message à renvoyer selon le type de média.
-function buildPayload(kind, buffer, node = {}, caption = '👁️ *Récupéré* ✅') {
+function buildPayload(kind, buffer, node = {}, caption = '') {
   if (kind === 'image') return { image: buffer, caption };
   if (kind === 'video') return { video: buffer, caption, mimetype: 'video/mp4' };
   return { audio: buffer, mimetype: node.mimetype || 'audio/mpeg', ptt: Boolean(node.ptt) };
@@ -105,7 +105,7 @@ function diagnose(ci) {
  * Récupère la vue unique à laquelle `message` répond.
  * Retourne :
  *   { ok: true, kind, buffer, node }
- *   { ok: false, error: 'usage' | 'nomedia' | 'toobig' | 'download' | 'stub' | 'withheld', debug }
+ *   { ok: false, error: 'usage' | 'nomedia' | 'toobig' | 'download' | 'stub', debug }
  */
 async function recover(sock, message) {
   const chatId = message.key.remoteJid;
@@ -181,6 +181,7 @@ function explain(res) {
       return '❌ *WhatsApp n\'a pas transmis le contenu de cette vue unique à ce bot.*\n\n'
         + 'Il n\'a reçu qu\'une enveloppe vide : aucun code ne peut la rouvrir.\n'
         + '• Compte *WhatsApp Business* : impossible.\n'
+        + '• Une vue unique reçue *avant* le démarrage du bot (ou avant le passage en identité Android) ne peut plus être récupérée.\n'
         + '• Sinon : regarde la console au démarrage (ligne « Identité de l\'appareil » / « Liaison »). '
         + 'Si elle indique *identité web*, relie le numéro puis redémarre le bot, et teste avec une *nouvelle* vue unique.'
         + debug;
