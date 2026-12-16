@@ -95,7 +95,10 @@ async function enforceMediaRestriction(sock, msg, settingName, label) {
 
   const metadata = await sock.groupMetadata(chatJid);
   if (isSenderAdmin(metadata, senderJid)) return false;
-  if (!isBotAdmin(sock, metadata)) return false;
+  if (!isBotAdmin(sock, metadata)) {
+    logger.warn(`[${settingName}] le bot n'est pas admin du groupe ${metadata.subject || chatJid} : suppression impossible.`);
+    return false;
+  }
 
   try {
     await sock.sendMessage(chatJid, { delete: msg.key });
@@ -167,6 +170,28 @@ function debugUpsert(type, messages) {
   }
 }
 
+// 🔠 Texte en gras Unicode (𝗔𝗕𝗖 / 𝗮𝗯𝗰), utilisé par les modèles d'alerte antiedit / antidelete.
+function gras(str) {
+  return [...String(str)].map((ch) => {
+    if (ch >= 'A' && ch <= 'Z') return String.fromCodePoint(0x1D5D4 + ch.charCodeAt(0) - 65);
+    if (ch >= 'a' && ch <= 'z') return String.fromCodePoint(0x1D5EE + ch.charCodeAt(0) - 97);
+    if (ch === 'é') return String.fromCodePoint(0x1D5F2) + '\u0301';
+    return ch;
+  }).join('');
+}
+
+// Modèle d'alerte « message modifié ».
+function alerteModification(senderTag) {
+  return `👀 *𝗢𝗡 𝗔 𝗩𝗨 𝗖̧𝗔 !* 👀\n┌──────────────────────\n│ 🎭 *𝗦𝘂𝘀𝗽𝗲𝗰𝘁* : ${senderTag}\n│ 🔄 *𝗠𝗼𝘃𝗲*    : 𝗖𝗵𝗮𝗻𝗴𝗲𝗺𝗲𝗻𝘁  𝗱'𝗮𝘃𝗶𝘀\n│ 🛡️ *𝗚𝗮𝗿𝗱𝗶𝗲𝗻* : 𝗧𝗢𝗨𝗠𝗔𝗜̈ 𝗠𝗗\n└──────────────────────`;
+}
+const BLOC_AVANT = '❌ *𝗜𝗹 𝗮𝘃𝗮𝗶𝘁  𝗱𝗶𝘁 :*';
+const BLOC_APRES = "✅ *𝗙𝗶𝗻𝗮𝗹𝗲𝗺𝗲𝗻𝘁 𝗰'𝗲𝘀𝘁 :*";
+
+// Modèle d'alerte « message supprimé ». `piece` = Texte, Image, Vidéo, Audio, Vocal, Sticker.
+function alerteSuppression(senderTag, piece) {
+  return `🚨 *𝗗𝗢𝗦𝗦𝗜𝗘𝗥 𝗖𝗟𝗔𝗦𝗦𝗘́  — 𝗘𝗙𝗙𝗔𝗖𝗘𝗠𝗘𝗡𝗧* 🚨\n┌──────────────────────\n│ 🔍 *𝗜𝗻𝗱𝗶𝘃𝗶𝗱𝘂* : ${senderTag}\n│ 📂 *𝗣𝗶𝗲̀𝗰𝗲*    : ${gras(piece)}\n│ 👮 *𝗨𝗻𝗶𝘁𝗲́*    : 𝗧𝗢𝗨𝗠𝗔𝗜̈ 𝗠𝗗\n└──────────────────────`;
+}
+
 // ✏️ Anti-édit. Appelé par les DEUX chemins : `messages.upsert` (protocolMessage
 // d'édition) et `messages.update` (c'est par là que les versions récentes de
 // Baileys signalent une modification). Un anti-doublon évite la double alerte.
@@ -197,10 +222,10 @@ async function processEdit(sock, msg, originalKey, editedMessage) {
       if (cached && newText) {
         try {
           const senderTag = cached.senderJid ? `@${cached.senderJid.split('@')[0]}` : 'inconnu';
-          const header = `🚨 *ATTENTION MESSAGE MODIFIÉ* 🚨\n┌─► Utilisateur : ${senderTag}\n├─► Action      : Modification directe\n└─► Statut      : Intercepté par TOUMAÏ MD 👁️`;
+          const header = alerteModification(senderTag);
           const locationLine = dest === 'p' ? `\n📍 ${await getLocationLabel(sock, msg.key.remoteJid)}` : '';
           const mentions = cached.senderJid ? [cached.senderJid] : [];
-          const diff = `\n\n*Avant :*\n${cached.text}\n\n*Après :*\n${newText}`;
+          const diff = `\n\n${BLOC_AVANT}\n ${cached.text}\n\n${BLOC_APRES}\n ${newText}`;
 
           if (cached.type === 'image' || cached.type === 'video') {
             const buffer = await mediaBuffer.getBuffer(sock, cached, cached.type, cached.rawMessage[`${cached.type}Message`]);
@@ -296,9 +321,9 @@ async function processRevoke(sock, msg, originalKey) {
   if (cached) {
     try {
       const senderTag = cached.senderJid ? `@${cached.senderJid.split('@')[0]}` : 'inconnu';
-      const TYPE_LABELS = { text: 'Texte', image: 'Image', video: 'Vidéo', audio: 'Audio', sticker: 'Sticker' };
+      const TYPE_LABELS = { text: 'Texte', image: 'Image', video: 'Vidéo', audio: cached.ptt ? 'Vocal' : 'Audio', sticker: 'Sticker' };
       const typeLabel = TYPE_LABELS[cached.type] || cached.type;
-      const header = `🚨 *ATTENTION MESSAGE SUPPRIMÉ* 🚨\n┌─► Utilisateur : ${senderTag}\n├─► Action      : Suppression directe\n├─► Statut      : Intercepté par TOUMAÏ MD 👁️\n└─► Type        : ${typeLabel}`;
+      const header = alerteSuppression(senderTag, typeLabel);
       const locationLine = dest === 'p' ? `\n📍 ${await getLocationLabel(sock, msg.key.remoteJid)}` : '';
       const mentions = cached.senderJid ? [cached.senderJid] : [];
 
@@ -361,6 +386,11 @@ function registerMessageHandler(sock, commands) {
           }
           continue;
         }
+
+        // ⏳ Chats/groupes à messages temporaires : tout le contenu arrive sous `ephemeralMessage`.
+        // On le déballe une fois ici, sinon antiphoto/antivideo/antisticker/antivoice/antilink,
+        // antiedit et antidelete ne voient rien dans ces groupes.
+        while (msg.message?.ephemeralMessage?.message) msg.message = msg.message.ephemeralMessage.message;
 
         // .etat : mémorise chaque chat PRIVÉ qui écrit au bot depuis cette
         // connexion (ignore les groupes, les statuts et les messages du bot
