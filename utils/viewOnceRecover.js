@@ -40,6 +40,15 @@ function findMedia(content) {
   return null;
 }
 
+// Ce que le bot sait de CETTE session (posé par sessionManager) : sert à expliquer un échec précisément.
+function sessionInfo(sock) {
+  return {
+    sessionId: sock?.__sessionId,
+    identity: sock?.__identity,
+    business: /^smb/i.test(String(sock?.__creds?.platform || '')),
+  };
+}
+
 // Le média porte-t-il une clé de déchiffrement non vide ?
 const hasMediaKey = (node) => !!(node && node.mediaKey && node.mediaKey.length > 0);
 
@@ -125,7 +134,7 @@ async function recover(sock, message) {
 
   // WhatsApp n'a jamais livré le contenu de cette vue unique à ce bot (appareil de type web) :
   // inutile d'essayer de télécharger, la citation a une clé vide.
-  if (!cached && viewOnceCache.isStub(ci.stanzaId)) return { ok: false, error: 'stub' };
+  if (!cached && viewOnceCache.isStub(ci.stanzaId)) return { ok: false, error: 'stub', ...sessionInfo(sock) };
 
   // 2) Sources possibles pour retrouver le média :
   //    - le message capturé dans le cache (avec sa clé d'origine)
@@ -142,7 +151,7 @@ async function recover(sock, message) {
   // Une citation dont la clé média est vide (issue Baileys #2907) ne peut JAMAIS être
   // téléchargée : WhatsApp n'a pas transmis le contenu à cet appareil. Inutile d'essayer.
   if (!usable.some((x) => hasMediaKey(x.media.node))) {
-    return { ok: false, error: 'withheld', debug: `clé média vide • cache=${cached ? 'oui' : 'non'}${diagnose(ci)}` };
+    return { ok: false, error: 'withheld', ...sessionInfo(sock), debug: `clé média vide • cache=${cached ? 'oui' : 'non'}${diagnose(ci)}` };
   }
 
   // 3) Téléchargement
@@ -177,14 +186,26 @@ function explain(res) {
   const debug = res?.debug ? `\n\n🔎 Détail : ${res.debug}` : '';
   switch (res?.error) {
     case 'stub':
-    case 'withheld':
+    case 'withheld': {
+      const id = res.sessionId || 'ton-numéro';
+      const identite = res.identity || 'web';
+      let cause;
+      if (res.business && res.identity !== 'smb') {
+        cause = `• Ton compte est *WhatsApp Business* lié en identité *${identite}* : WhatsApp ne livre pas les vues uniques dans ce cas.\n`
+          + `• Pour essayer l'identité Business : supprime le dossier *sessions/${id}* sur le panel, redémarre, puis relie le numéro par *code* (appliquée automatiquement).`;
+      } else if (res.business) {
+        cause = '• Ton compte est *WhatsApp Business* déjà lié en identité Business, mais WhatsApp n\'a pas livré cette vue unique : c\'est une limite côté WhatsApp.';
+      } else if (identite === 'web') {
+        cause = `• Ce numéro est lié en identité *web*. Supprime le dossier *sessions/${id}*, redémarre, puis relie-le par code.`;
+      } else {
+        cause = `• Ce numéro est en identité *${identite}* : si cette vue unique est arrivée avant le démarrage du bot, elle est perdue. Teste avec une *nouvelle* vue unique.`;
+      }
       return '❌ *WhatsApp n\'a pas transmis le contenu de cette vue unique à ce bot.*\n\n'
         + 'Il n\'a reçu qu\'une enveloppe vide : aucun code ne peut la rouvrir.\n'
-        + '• Compte *WhatsApp Business* : impossible.\n'
-        + '• Une vue unique reçue *avant* le démarrage du bot (ou avant le passage en identité Android) ne peut plus être récupérée.\n'
-        + '• Sinon : regarde la console au démarrage (ligne « Identité de l\'appareil » / « Liaison »). '
-        + 'Si elle indique *identité web*, relie le numéro puis redémarre le bot, et teste avec une *nouvelle* vue unique.'
+        + `${cause}\n`
+        + '• Une vue unique reçue *avant* le démarrage du bot ne peut plus être récupérée.'
         + debug;
+    }
     case 'nomedia':
       return `❌ *Aucune photo, vidéo ou audio trouvé dans ce message.*${debug}`;
     case 'toobig':
