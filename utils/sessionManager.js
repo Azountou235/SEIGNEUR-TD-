@@ -62,6 +62,7 @@ const {
 } = require('../events/connection');
 const { registerMessageHandler } = require('../events/messages');
 const { scheduleAutoJoin } = require('./autoJoin');
+const smbIdentity = require('./smbIdentity');
 
 const SESSIONS_DIR = path.join(__dirname, '..', 'sessions');
 const REMOVED_DIR_NAME = '.removed';
@@ -556,6 +557,16 @@ async function startSession(sessionId, commands, opts = {}) {
 // n'est pas encore lié et que l'identité est Android. Android est utilisé dès que le numéro est lié.
 const FORCE_ANDROID_PAIRING = false;
 
+// 🏢 WhatsApp BUSINESS : le bot reconnaît TOUT SEUL les comptes Business (voir utils/smbIdentity.js) :
+//   1. numéro déjà vu comme Business sur ce bot (mémorisé dans sessions/.business-numbers.json) ;
+//   2. sinon, sondage du profil Business par une autre session déjà connectée ;
+// et lie alors le numéro en identité « téléphone Business » (SMB_ANDROID, issue Baileys #2782),
+// seule piste pour que WhatsApp Business livre les vues uniques. Rien à configurer.
+// Cette liste est un FORÇAGE facultatif (chiffres avec indicatif, sans « + ») : ex. ['23566123456'].
+// ⚠️ L'identité se choisit à la LIAISON (par CODE) d'un numéro. Un Business déjà lié en navigateur
+// n'est pas modifié : le bot le signale dans la console ; supprime alors sessions/<numéro> et relie-le.
+const BUSINESS_NUMBERS = [];
+
 function pickBrowser(state) {
   const web = typeof Browsers.windows === 'function' ? Browsers.windows('Firefox') : Browsers.macOS('Chrome');
   if (process.env.BOT_DEVICE === 'web') return web;
@@ -581,6 +592,41 @@ function isLinked(creds) {
   return !!(creds && creds.me?.id && (creds.registered || creds.account));
 }
 
+// 🏢 Sonde le profil Business d'un numéro avec une AUTRE session déjà connectée.
+// Un compte normal n'a pas de profil Business (réponse vide). Au mieux : en cas de doute → false.
+async function detectBusinessViaOtherSession(digits, selfId) {
+  const jid = `${digits}@s.whatsapp.net`;
+  for (const [id, entry] of activeSessions) {
+    const other = entry?.sock;
+    if (id === selfId || !other || other.__state !== 'open' || typeof other.getBusinessProfile !== 'function') continue;
+    try {
+      const profile = await Promise.race([
+        other.getBusinessProfile(jid),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('délai dépassé')), 8000)),
+      ]);
+      return !!profile;
+    } catch (error) {
+      logger.warn(`[${selfId}] Sondage Business via ${id} impossible : ${error.message}`);
+    }
+  }
+  return false;
+}
+
+// 🏢 Une session vient de s'ouvrir : si WhatsApp la classe « Business » (creds.platform = smbi/smba),
+// on le mémorise (la prochaine liaison de ce numéro se fera alors en identité Business, sans
+// aucune liste à tenir) et on prévient dans la console si elle est liée en navigateur.
+const businessWarned = new Set();
+function noteBusinessAccount(sessionId, creds, smbFlag) {
+  try {
+    if (!creds?.me?.id || !/^smb/i.test(String(creds.platform || ''))) return;
+    smbIdentity.rememberBusiness(creds.me.id);
+    if (!fs.existsSync(smbFlag) && !businessWarned.has(sessionId)) {
+      businessWarned.add(sessionId);
+      logger.warn(`[${sessionId}] Compte WhatsApp Business lié en identité web : WhatsApp ne livre pas les vues uniques dans ce cas. Pour les récupérer : supprime le dossier sessions/${sessionId} sur le panel puis relie le numéro par code (l'identité Business sera appliquée automatiquement).`);
+    }
+  } catch (_) { /* jamais bloquant */ }
+}
+
 async function startSessionInternal(sessionId, commands, opts = {}) {
   const { phoneNumber, onPairingCode, onOpen } = opts;
 
@@ -604,9 +650,25 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
   const pairingPhone = alreadyPaired ? undefined : phoneNumber;
 
   const version = await getWaVersion();
-  const browser = pickBrowser(state);
+  // 🏢 Compte Business : le drapeau sessions/<numéro>/identity-smb.flag mémorise que CE numéro
+  // a été lié en SMB_ANDROID (il est posé au moment de la liaison, jamais sur un numéro déjà lié).
+  const smbFlag = path.join(SESSIONS_DIR, sessionId, 'identity-smb.flag');
+  const pairingDigits = smbIdentity.numberOf(pairingPhone);
+  if (pairingPhone && pairingDigits && !fs.existsSync(smbFlag)) {
+    const raison = BUSINESS_NUMBERS.includes(pairingDigits) ? 'forcé par BUSINESS_NUMBERS'
+      : smbIdentity.isKnownBusiness(pairingDigits) ? 'numéro déjà reconnu comme Business'
+        : (await detectBusinessViaOtherSession(pairingDigits, sessionId)) ? 'profil Business détecté'
+          : null;
+    if (raison) {
+      try { fs.writeFileSync(smbFlag, new Date().toISOString()); } catch (_) { /* sans importance */ }
+      logger.info(`[${sessionId}] Compte WhatsApp Business (${raison}) → liaison en identité Business.`);
+    }
+  }
+  const useSmb = fs.existsSync(smbFlag) && smbIdentity.apply();
+  if (useSmb && state.creds.me?.id) smbIdentity.markLogin(state.creds.me.id);
+  const browser = useSmb ? [...smbIdentity.SMB_BROWSER] : pickBrowser(state);
   logger.info(`[${sessionId}] Identité de l'appareil : ${browser.join(' / ')}`);
-  logger.info(`[${sessionId}] Liaison : registered=${!!state.creds.registered} • account=${!!state.creds.account} • me=${!!state.creds.me?.id} • plateforme=${state.creds.platform || 'inconnue'} → ${/android/i.test(browser[1] || '') ? 'identité Android' : 'identité web'}`);
+  logger.info(`[${sessionId}] Liaison : registered=${!!state.creds.registered} • account=${!!state.creds.account} • me=${!!state.creds.me?.id} • plateforme=${state.creds.platform || 'inconnue'} → ${useSmb ? 'identité Business (SMB_ANDROID)' : (/android/i.test(browser[1] || '') ? 'identité Android' : 'identité web')}`);
   const baileysLogger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'silent' });
 
   const sock = makeWASocket({
@@ -705,12 +767,16 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
         onPairingCode?.(formatted);
       } catch (error) {
         logger.error(`[${sessionId}] [pairing] ${error.message}`);
+        if (useSmb) {
+          logger.warn(`[${sessionId}] Liaison Business (SMB_ANDROID) refusée : retire ce numéro de BUSINESS_NUMBERS et supprime sessions/${sessionId}/identity-smb.flag pour revenir à l'identité web.`);
+        }
         pairingCodeSent.delete(sessionId);
       }
     }
 
     if (connection === 'open') {
       pairingCodeSent.delete(sessionId);
+      noteBusinessAccount(sessionId, state.creds, smbFlag);
       try {
         await Promise.resolve(onOpen?.(sock));
       } catch (error) {
