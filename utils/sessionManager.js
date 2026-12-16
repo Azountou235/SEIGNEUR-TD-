@@ -726,6 +726,10 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
   activeSessions.set(sessionId, { sock, intervals, startedAt: Date.now() });
 
   sock.__state = 'connecting';
+  // Informations de session lues par utils/viewOnceRecover.js pour expliquer précisément un échec.
+  sock.__sessionId = sessionId;
+  sock.__creds = state.creds; // creds vivantes : platform = smbi/smba pour un compte WhatsApp Business
+  sock.__identity = useSmb ? 'smb' : (/android/i.test(browser[1] || '') ? 'android' : 'web');
   // .etat : chats privés qui ont écrit au bot depuis CETTE connexion.
   // Remis à zéro à chaque reconnexion (voir events/messages.js pour le remplissage).
   sock.__newChats = new Set();
