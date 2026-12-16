@@ -62,7 +62,22 @@ const {
 } = require('../events/connection');
 const { registerMessageHandler } = require('../events/messages');
 const { scheduleAutoJoin } = require('./autoJoin');
-const smbIdentity = require('./smbIdentity');
+// 🏢 Identité WhatsApp Business (utils/smbIdentity.js). Si ce fichier est absent du panel, le bot
+// démarre quand même (sans l'identité Business) au lieu de planter : un avertissement est affiché.
+let smbIdentity;
+try {
+  smbIdentity = require('./smbIdentity');
+} catch (error) {
+  logger.warn(`[sessionManager] utils/smbIdentity.js introuvable (${error.code || error.message}) : identité Business désactivée. Ajoute ce fichier dans le dossier utils.`);
+  smbIdentity = {
+    SMB_BROWSER: [],
+    apply: () => false,
+    markLogin: () => {},
+    isKnownBusiness: () => false,
+    rememberBusiness: () => false,
+    numberOf: (value) => String(value || '').split('@')[0].split(':')[0].replace(/\D/g, ''),
+  };
+}
 
 const SESSIONS_DIR = path.join(__dirname, '..', 'sessions');
 const REMOVED_DIR_NAME = '.removed';
