@@ -11,6 +11,7 @@ const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const { isOwner } = require('../utils/isOwner');
 const { ensureFfmpeg } = require('../utils/ffmpeg');
 const { sendGroupStatus } = require('../utils/statusSender');
+const { voiceStatusVideo } = require('../utils/voiceStatusVideo');
 
 const execFileAsync = promisify(execFile);
 
@@ -297,12 +298,12 @@ module.exports = {
         if (!buffer.length) throw new Error('Média introuvable sur les serveurs WhatsApp — transfère-le à nouveau et réessaie.');
 
         // Un audio brut en statut de groupe affiche « WhatsApp pas à jour » chez
-        // les membres : on le convertit en vidéo (rendu stylé néon).
+        // les membres : on le convertit en vidéo (rendu identique à un vocal de statut WhatsApp, durée complète).
         const secs = Number(quotedMessage.audioMessage.seconds) || 0;
         if (secs > 120) {
           await sock.sendMessage(jid, { text: `🎞️ Conversion en cours (audio de ${formatTime(secs)})…` }, { quoted: msg });
         }
-        const videoBuffer = await audioToStatusVideo(buffer);
+        const videoBuffer = await voiceStatusVideo(sock, buffer);
         content = { video: videoBuffer, mimetype: 'video/mp4', caption: quotedMessage.audioMessage.caption || '' };
         label = quotedMessage.audioMessage.ptt ? '🎙️ Note vocale (convertie en vidéo)' : '🔊 Audio (converti en vidéo)';
       } else {
