@@ -163,7 +163,10 @@ function envMode() {
 function mode(sessionId = null, { pairingCode = false } = {}) {
   const creds = readSessionCreds(sessionId);
   const registered = Boolean(creds?.me?.id) && Boolean(creds.registered || creds.account);
-  const business = registered && /^smb/i.test(String(creds.platform || ''));
+  // Business : `creds.platform` n'est écrit qu'au pair-success, avec `me` : un numéro lié dont la
+  // plateforme dit « smb… » est un compte Business, même si `registered`/`account` manquent
+  // (creds héritées d'une autre version de la bibliothèque).
+  const business = Boolean(creds?.me?.id) && /^smb/i.test(String(creds.platform || ''));
 
   // 🏢 WhatsApp Business (issue #2782) : élection automatique dès que creds.platform dit « smb ».
   // Un réglage de session « web » explicite reste respecté (repli volontaire après un refus).
@@ -381,6 +384,21 @@ function describe(sessionId = null) {
   };
 }
 
+/** Une ligne de diagnostic : pourquoi cette session a (ou n'a pas) l'identité téléphone. */
+function diagnose(sessionId = null, { pairingCode = false } = {}) {
+  const creds = readSessionCreds(sessionId);
+  return [
+    `module ok`,
+    `réglage de session ${sessionIdentity(sessionId) || 'auto'}`,
+    `défaut ${envMode()}`,
+    `creds ${creds?.me?.id ? 'présentes' : 'absentes'}`,
+    `registered=${Boolean(creds?.registered)}`,
+    `account=${Boolean(creds?.account)}`,
+    `plateforme=${creds?.platform || 'inconnue'}`,
+    `décision=${mode(sessionId, { pairingCode })}`,
+  ].join(' • ');
+}
+
 /** Remise à zéro (tests) : défait le patch, comme un démarrage à froid. */
 function _reset() {
   restoreProto();
@@ -595,6 +613,7 @@ module.exports = {
   envMode,
   restoreProto,
   describe,
+  diagnose,
   _reset,
   inspect,
   ensureConsistent,
