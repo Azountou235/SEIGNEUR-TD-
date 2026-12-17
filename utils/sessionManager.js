@@ -65,13 +65,25 @@ const { scheduleAutoJoin } = require('./autoJoin');
 // 🧬 Classe d'appareil présentée à WhatsApp (utils/deviceIdentity.js) : navigateur, Android, ou
 // téléphone Business (SMB_ANDROID). Si ce fichier est absent du panel, le bot démarre quand même
 // (identité navigateur) au lieu de planter : un avertissement est affiché.
-let deviceIdentity;
-try {
-  deviceIdentity = require('./deviceIdentity');
-} catch (error) {
-  // MODULE_NOT_FOUND sur ce fichier = absent du dossier ; toute autre erreur = fichier présent mais cassé.
-  const absent = error.code === 'MODULE_NOT_FOUND' && /deviceIdentity/.test(String(error.message).split('\n')[0]);
-  const raison = absent ? 'fichier ABSENT du dossier utils' : `fichier présent mais illisible : ${String(error.message).split('\n')[0].slice(0, 120)}`;
+// Le nom exact est « deviceIdentity.js » (I majuscule). Comme le i majuscule et le L minuscule se
+// confondent à l'écran, les écritures « deviceidentity.js » et « deviceldentity.js » sont acceptées.
+let deviceIdentity = null;
+let identityError = null;
+for (const name of ['./deviceIdentity', './deviceidentity', './deviceldentity']) {
+  try {
+    deviceIdentity = require(name);
+    identityError = null;
+    break;
+  } catch (error) {
+    // MODULE_NOT_FOUND sur CE nom = fichier absent ; toute autre erreur = fichier présent mais cassé.
+    const absent = error.code === 'MODULE_NOT_FOUND' && String(error.message).split('\n')[0].includes(name.slice(2));
+    if (!absent) { identityError = error; break; }
+    if (!identityError) identityError = error;
+  }
+}
+if (!deviceIdentity) {
+  const absent = identityError?.code === 'MODULE_NOT_FOUND' && /deviceI?[il]dentity/i.test(String(identityError.message).split('\n')[0]);
+  const raison = absent ? 'fichier ABSENT du dossier utils (nom attendu : deviceIdentity.js, avec un i majuscule)' : `fichier présent mais illisible : ${String(identityError?.message).split('\n')[0].slice(0, 120)}`;
   logger.warn(`[sessionManager] utils/deviceIdentity.js non chargé (${raison}) : identité Android/Business désactivée.`);
   deviceIdentity = {
     mode: () => 'web',
