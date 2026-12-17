@@ -62,20 +62,28 @@ const {
 } = require('../events/connection');
 const { registerMessageHandler } = require('../events/messages');
 const { scheduleAutoJoin } = require('./autoJoin');
-// 🏢 Identité WhatsApp Business (utils/smbIdentity.js). Si ce fichier est absent du panel, le bot
-// démarre quand même (sans l'identité Business) au lieu de planter : un avertissement est affiché.
-let smbIdentity;
+// 🧬 Classe d'appareil présentée à WhatsApp (utils/deviceIdentity.js) : navigateur, Android, ou
+// téléphone Business (SMB_ANDROID). Si ce fichier est absent du panel, le bot démarre quand même
+// (identité navigateur) au lieu de planter : un avertissement est affiché.
+let deviceIdentity;
 try {
-  smbIdentity = require('./smbIdentity');
+  deviceIdentity = require('./deviceIdentity');
 } catch (error) {
-  logger.warn(`[sessionManager] utils/smbIdentity.js introuvable (${error.code || error.message}) : identité Business désactivée. Ajoute ce fichier dans le dossier utils.`);
-  smbIdentity = {
-    SMB_BROWSER: [],
-    apply: () => false,
-    markLogin: () => {},
-    isKnownBusiness: () => false,
-    rememberBusiness: () => false,
-    numberOf: (value) => String(value || '').split('@')[0].split(':')[0].replace(/\D/g, ''),
+  logger.warn(`[sessionManager] utils/deviceIdentity.js introuvable (${error.code || error.message}) : identité Android/Business désactivée. Ajoute ce fichier dans le dossier utils.`);
+  deviceIdentity = {
+    mode: () => 'web',
+    envMode: () => 'web',
+    browser: () => ['Windows', 'Firefox', '10.0.22631'],
+    applyAndroidIdentity: () => false,
+    fallbackToWeb: () => {},
+    setForSession: () => {},
+    ensureConsistent: () => ({ ok: true, skipped: true, error: 'module absent', identity: '?', issues: [], actual: {} }),
+    summarize: () => 'contrôle indisponible — liaison non vérifiée',
+    requestPairingCode: async (sock, phone) => {
+      const code = await sock.requestPairingCode(phone);
+      return code.match(/.{1,4}/g)?.join('-') || code;
+    },
+    looksLikeRefusal: () => false,
   };
 }
 
@@ -92,6 +100,11 @@ const activeSessions = new Map();
 // Sessions pour lesquelles un code de pairing a déjà été demandé (persiste
 // entre les reconnexions automatiques pour ne JAMAIS en redemander un).
 const pairingCodeSent = new Set();
+
+// Sessions pour lesquelles on a déjà retenté une liaison en identité navigateur après un refus.
+const pairingFallbackDone = new Set();
+// Délai de secours avant de demander le code si le serveur n'a pas poussé l'événement `qr`.
+const PAIRING_CODE_FALLBACK_MS = 12 * 1000;
 
 // Sessions en cours de (re)démarrage — évite que le superviseur et le
 // handler de reconnexion démarrent deux sockets en même temps.
@@ -560,88 +573,6 @@ async function startSession(sessionId, commands, opts = {}) {
   }
 }
 
-// 📱 Identité de l'appareil lié (même logique que le socket qui fonctionne) :
-//  - numéro pas encore lié (pairing) : Windows/Firefox — identité qui donne un code valide ;
-//  - numéro lié : Android 13, pour que WhatsApp livre les vues uniques au bot
-//    (depuis novembre 2026 elles ne sont plus envoyées aux appareils de type « web ») ;
-//  - compte WhatsApp Business (plateforme « smb ») : Android refusé, on garde l'identité web.
-// Variables optionnelles :
-//   BOT_DEVICE=android : Android dès le pairing (si les vues uniques n'arrivent toujours pas)
-//   BOT_DEVICE=web     : identité web partout (secours)
-// ⚠️ Laisse false : WhatsApp répond « bad-request » au code de pairing quand le numéro
-// n'est pas encore lié et que l'identité est Android. Android est utilisé dès que le numéro est lié.
-const FORCE_ANDROID_PAIRING = false;
-
-// 🏢 WhatsApp BUSINESS : le bot reconnaît TOUT SEUL les comptes Business (voir utils/smbIdentity.js) :
-//   1. numéro déjà vu comme Business sur ce bot (mémorisé dans sessions/.business-numbers.json) ;
-//   2. sinon, sondage du profil Business par une autre session déjà connectée ;
-// et lie alors le numéro en identité « téléphone Business » (SMB_ANDROID, issue Baileys #2782),
-// seule piste pour que WhatsApp Business livre les vues uniques. Rien à configurer.
-// Cette liste est un FORÇAGE facultatif (chiffres avec indicatif, sans « + ») : ex. ['23566123456'].
-// ⚠️ L'identité se choisit à la LIAISON (par CODE) d'un numéro. Un Business déjà lié en navigateur
-// n'est pas modifié : le bot le signale dans la console ; supprime alors sessions/<numéro> et relie-le.
-const BUSINESS_NUMBERS = [];
-
-function pickBrowser(state) {
-  const web = typeof Browsers.windows === 'function' ? Browsers.windows('Firefox') : Browsers.macOS('Chrome');
-  if (process.env.BOT_DEVICE === 'web') return web;
-
-  const hasAndroid = typeof Browsers.android === 'function';
-  if (!hasAndroid) {
-    logger.warn("[sessionManager] Browsers.android n'existe pas dans cette bibliothèque : identité web utilisée (les vues uniques ne seront pas livrées).");
-    return web;
-  }
-  // Android forcé dès le pairing (déconseillé : le code de pairing est refusé).
-  if (FORCE_ANDROID_PAIRING || process.env.BOT_DEVICE === 'android') return Browsers.android('13');
-
-  const useAndroid = isLinked(state.creds) && !/^smb/i.test(String(state.creds.platform || ''));
-  return useAndroid ? Browsers.android('13') : web;
-}
-
-// Le numéro est-il déjà lié ? Baileys n'écrit `creds.registered = true` QUE lors d'une
-// liaison par CODE (Socket/messages-recv.js, notification link_code_companion_reg).
-// Une liaison par QR laisse `registered` à false, mais écrit `creds.me` et `creds.account`
-// dès le pair-success (Utils/validate-connection.js). Tester seulement `registered`
-// laissait donc les sessions liées par QR en identité web pour toujours.
-function isLinked(creds) {
-  return !!(creds && creds.me?.id && (creds.registered || creds.account));
-}
-
-// 🏢 Sonde le profil Business d'un numéro avec une AUTRE session déjà connectée.
-// Un compte normal n'a pas de profil Business (réponse vide). Au mieux : en cas de doute → false.
-async function detectBusinessViaOtherSession(digits, selfId) {
-  const jid = `${digits}@s.whatsapp.net`;
-  for (const [id, entry] of activeSessions) {
-    const other = entry?.sock;
-    if (id === selfId || !other || other.__state !== 'open' || typeof other.getBusinessProfile !== 'function') continue;
-    try {
-      const profile = await Promise.race([
-        other.getBusinessProfile(jid),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('délai dépassé')), 8000)),
-      ]);
-      return !!profile;
-    } catch (error) {
-      logger.warn(`[${selfId}] Sondage Business via ${id} impossible : ${error.message}`);
-    }
-  }
-  return false;
-}
-
-// 🏢 Une session vient de s'ouvrir : si WhatsApp la classe « Business » (creds.platform = smbi/smba),
-// on le mémorise (la prochaine liaison de ce numéro se fera alors en identité Business, sans
-// aucune liste à tenir) et on prévient dans la console si elle est liée en navigateur.
-const businessWarned = new Set();
-function noteBusinessAccount(sessionId, creds, smbFlag) {
-  try {
-    if (!creds?.me?.id || !/^smb/i.test(String(creds.platform || ''))) return;
-    smbIdentity.rememberBusiness(creds.me.id);
-    if (!fs.existsSync(smbFlag) && !businessWarned.has(sessionId)) {
-      businessWarned.add(sessionId);
-      logger.warn(`[${sessionId}] Compte WhatsApp Business lié en identité web : WhatsApp ne livre pas les vues uniques dans ce cas. Pour les récupérer : supprime le dossier sessions/${sessionId} sur le panel puis relie le numéro par code (l'identité Business sera appliquée automatiquement).`);
-    }
-  } catch (_) { /* jamais bloquant */ }
-}
-
 async function startSessionInternal(sessionId, commands, opts = {}) {
   const { phoneNumber, onPairingCode, onOpen } = opts;
 
@@ -665,25 +596,24 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
   const pairingPhone = alreadyPaired ? undefined : phoneNumber;
 
   const version = await getWaVersion();
-  // 🏢 Compte Business : le drapeau sessions/<numéro>/identity-smb.flag mémorise que CE numéro
-  // a été lié en SMB_ANDROID (il est posé au moment de la liaison, jamais sur un numéro déjà lié).
-  const smbFlag = path.join(SESSIONS_DIR, sessionId, 'identity-smb.flag');
-  const pairingDigits = smbIdentity.numberOf(pairingPhone);
-  if (pairingPhone && pairingDigits && !fs.existsSync(smbFlag)) {
-    const raison = BUSINESS_NUMBERS.includes(pairingDigits) ? 'forcé par BUSINESS_NUMBERS'
-      : smbIdentity.isKnownBusiness(pairingDigits) ? 'numéro déjà reconnu comme Business'
-        : (await detectBusinessViaOtherSession(pairingDigits, sessionId)) ? 'profil Business détecté'
-          : null;
-    if (raison) {
-      try { fs.writeFileSync(smbFlag, new Date().toISOString()); } catch (_) { /* sans importance */ }
-      logger.info(`[${sessionId}] Compte WhatsApp Business (${raison}) → liaison en identité Business.`);
-    }
+  // 🧬 Classe d'appareil — flux du bot de référence (voir utils/deviceIdentity.js) :
+  //   • 1re liaison par CODE : identité navigateur (Windows/Firefox) — WhatsApp refuse le code
+  //     d'un compagnon téléphone ;
+  //   • reconnexions d'une session ENREGISTRÉE : identité Android → les vues uniques suivent ;
+  //   • compte WhatsApp BUSINESS (creds.platform = « smb… ») : identité SMB_ANDROID (issue #2782),
+  //     élue automatiquement. Le réglage doit être posé AVANT la création du socket : la
+  //     bibliothèque construit son ClientPayload au moment de se connecter.
+  const pairingByCode = Boolean(pairingPhone);
+  if (pairingByCode && deviceIdentity.envMode() !== 'web'
+    && deviceIdentity.mode(sessionId, { pairingCode: true }) === 'web') {
+    logger.warn(`[${sessionId}] 🔑 liaison par CODE → identité Web imposée (WhatsApp refuse le code d'un compagnon Android). `
+      + 'Une fois le code validé, les reconnexions passeront automatiquement en Android (ou Business).');
   }
-  const useSmb = fs.existsSync(smbFlag) && smbIdentity.apply();
-  if (useSmb && state.creds.me?.id) smbIdentity.markLogin(state.creds.me.id);
-  const browser = useSmb ? [...smbIdentity.SMB_BROWSER] : pickBrowser(state);
-  logger.info(`[${sessionId}] Identité de l'appareil : ${browser.join(' / ')}`);
-  logger.info(`[${sessionId}] Liaison : registered=${!!state.creds.registered} • account=${!!state.creds.account} • me=${!!state.creds.me?.id} • plateforme=${state.creds.platform || 'inconnue'} → ${useSmb ? 'identité Business (SMB_ANDROID)' : (/android/i.test(browser[1] || '') ? 'identité Android' : 'identité web')}`);
+  deviceIdentity.applyAndroidIdentity(sessionId, { pairingCode: pairingByCode });
+  const decidedIdentity = deviceIdentity.mode(sessionId, { pairingCode: pairingByCode });
+  const browser = deviceIdentity.browser(sessionId, { pairingCode: pairingByCode });
+  logger.info(`[${sessionId}] Identité de l'appareil : ${browser.join(' / ')} · identité ${decidedIdentity}`);
+  logger.info(`[${sessionId}] Liaison : registered=${!!state.creds.registered} • account=${!!state.creds.account} • me=${!!state.creds.me?.id} • plateforme=${state.creds.platform || 'inconnue'}`);
   const baileysLogger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'silent' });
 
   const sock = makeWASocket({
@@ -709,12 +639,14 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
         return undefined;
       }
     },
-    defaultQueryTimeoutMs: 90000,
-    connectTimeoutMs: 90000,
-    keepAliveIntervalMs: 15000,
+    // ⏱️ Valeurs du bot de référence : timeouts 60 s, keep-alive 10 s et markOnlineOnConnect: true
+    // (WhatsApp livre plus vite et plus sûrement aux compagnons marqués « en ligne »).
+    defaultQueryTimeoutMs: 60000,
+    connectTimeoutMs: 60000,
+    keepAliveIntervalMs: 10000,
     retryRequestDelayMs: 1000,
     syncFullHistory: false,
-    markOnlineOnConnect: false,
+    markOnlineOnConnect: true,
     browser,
     cachedGroupMetadata: async (jid) => groupCache.get(jid),
     msgRetryCounterCache: new NodeCache({ stdTTL: 10 * 60, useClones: false }),
@@ -729,7 +661,7 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
   // Informations de session lues par utils/viewOnceRecover.js pour expliquer précisément un échec.
   sock.__sessionId = sessionId;
   sock.__creds = state.creds; // creds vivantes : platform = smbi/smba pour un compte WhatsApp Business
-  sock.__identity = useSmb ? 'smb' : (/android/i.test(browser[1] || '') ? 'android' : 'web');
+  sock.__identity = decidedIdentity;
   // .etat : chats privés qui ont écrit au bot depuis CETTE connexion.
   // Remis à zéro à chaque reconnexion (voir events/messages.js pour le remplissage).
   sock.__newChats = new Set();
@@ -776,26 +708,66 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
       opts.onQr?.(qr);
     }
 
-    if (connection === 'connecting' && pairingPhone && !pairingCodeSent.has(sessionId)) {
+    // ── Demande du code de liaison ────────────────────────────────────────
+    // Le code n'est VALIDE que si le serveur a terminé le handshake : une demande partie sur
+    // « connecting » part en concurrence avec lui, le serveur ne l'enregistre jamais (le code
+    // s'affiche mais WhatsApp le déclare invalide). Le signal sûr est l'événement `qr` : le
+    // serveur ne le pousse qu'APRÈS un handshake réussi. On demande donc le code À CE MOMENT.
+    const requestCode = async () => {
+      if (!pairingPhone || pairingCodeSent.has(sessionId)) return;
       pairingCodeSent.add(sessionId);
       try {
-        await sleep(3000);
-        const code = await sock.requestPairingCode(pairingPhone);
-        const formatted = code.match(/.{1,4}/g)?.join('-') || code;
-        logger.info(`[${sessionId}] 👑 Code de pairing : ${formatted}`);
+        // 1️⃣ Le payload qui part contient-il vraiment la bonne identité ?
+        const preflight = deviceIdentity.ensureConsistent({ version, sessionId, pairingCode: pairingByCode });
+        logger.info(`[${sessionId}] [pairing] ${deviceIdentity.summarize(preflight)}`);
+        if (!preflight.ok) {
+          throw new Error(`identité de liaison incohérente — ${preflight.issues.join(' ; ')}`);
+        }
+
+        // 2️⃣ Le code, sur un serveur PRÊT (3 tentatives max).
+        const formatted = await deviceIdentity.requestPairingCode(sock, pairingPhone);
+        logger.info(`[${sessionId}] 👑 Code de pairing : ${formatted} (${preflight.identity})`);
         onPairingCode?.(formatted);
       } catch (error) {
         logger.error(`[${sessionId}] [pairing] ${error.message}`);
-        if (useSmb) {
-          logger.warn(`[${sessionId}] Liaison Business (SMB_ANDROID) refusée : retire ce numéro de BUSINESS_NUMBERS et supprime sessions/${sessionId}/identity-smb.flag pour revenir à l'identité web.`);
-        }
         pairingCodeSent.delete(sessionId);
+
+        // 3️⃣ Refus de WhatsApp en identité téléphone (Android ou Business) : on refait la liaison
+        // en identité navigateur (une seule fois), PAR SESSION, plutôt que de laisser sans code.
+        const refusedMode = deviceIdentity.mode(sessionId);
+        if ((refusedMode === 'android' || refusedMode === 'smb')
+          && !pairingFallbackDone.has(sessionId)
+          && deviceIdentity.looksLikeRefusal(error)) {
+          pairingFallbackDone.add(sessionId);
+          deviceIdentity.fallbackToWeb(sessionId);
+          logger.warn(`[${sessionId}] [pairing] liaison refusée en identité ${refusedMode === 'smb' ? 'Business (SMB_ANDROID)' : 'Android'} — `
+            + 'nouvelle tentative en identité navigateur (les vues uniques resteront retenues).');
+          sock.__pairingFallback = true; // la fermeture qui suit n'est pas un échec
+          try { stopSession(sessionId); } catch (_) { /* socket déjà arrêté */ }
+          setTimeout(() => {
+            startSession(sessionId, commands, opts).catch((retryError) => {
+              logger.error(`[${sessionId}] [pairing] reprise en navigateur impossible : ${retryError.message}`);
+            });
+          }, 2000);
+        }
       }
+    };
+
+    if (qr && pairingPhone) {
+      await requestCode();
+    } else if (connection === 'connecting' && pairingPhone) {
+      // Filet : le serveur pousse normalement un `qr` en 1-3 s ; sinon on tente après un délai.
+      setTimeout(() => { requestCode().catch(() => {}); }, PAIRING_CODE_FALLBACK_MS);
     }
 
     if (connection === 'open') {
       pairingCodeSent.delete(sessionId);
-      noteBusinessAccount(sessionId, state.creds, smbFlag);
+      // 🧬 Mémorise l'identité réellement utilisée : la session se reconnectera avec la même classe d'appareil.
+      try {
+        if (sock.__identity === 'android') deviceIdentity.setForSession(sessionId, 'android');
+      } catch (error) {
+        logger.debug?.(`[${sessionId}] identité non mémorisée : ${error.message}`);
+      }
       try {
         await Promise.resolve(onOpen?.(sock));
       } catch (error) {
@@ -814,7 +786,7 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
       // 515 (restartRequired) est le redémarrage NORMAL juste après un
       // pairing réussi : ce n'est pas un échec, on ne l'annonce pas au site.
       const closeCode = lastDisconnect?.error?.output?.statusCode;
-      if (closeCode !== 515) opts.onClose?.(lastDisconnect);
+      if (closeCode !== 515 && !sock.__pairingFallback) opts.onClose?.(lastDisconnect);
     }
     if (connection === 'open') {
       sock.__toumaiOpened = true;
