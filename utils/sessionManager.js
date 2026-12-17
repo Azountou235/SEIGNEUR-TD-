@@ -69,7 +69,10 @@ let deviceIdentity;
 try {
   deviceIdentity = require('./deviceIdentity');
 } catch (error) {
-  logger.warn(`[sessionManager] utils/deviceIdentity.js introuvable (${error.code || error.message}) : identité Android/Business désactivée. Ajoute ce fichier dans le dossier utils.`);
+  // MODULE_NOT_FOUND sur ce fichier = absent du dossier ; toute autre erreur = fichier présent mais cassé.
+  const absent = error.code === 'MODULE_NOT_FOUND' && /deviceIdentity/.test(String(error.message).split('\n')[0]);
+  const raison = absent ? 'fichier ABSENT du dossier utils' : `fichier présent mais illisible : ${String(error.message).split('\n')[0].slice(0, 120)}`;
+  logger.warn(`[sessionManager] utils/deviceIdentity.js non chargé (${raison}) : identité Android/Business désactivée.`);
   deviceIdentity = {
     mode: () => 'web',
     envMode: () => 'web',
@@ -85,7 +88,7 @@ try {
     },
     looksLikeRefusal: () => false,
     sessionIdentity: () => null,
-    diagnose: () => 'module deviceIdentity ABSENT (utils/deviceIdentity.js introuvable sur le panel)',
+    diagnose: () => `module deviceIdentity NON CHARGÉ — ${raison}`,
   };
 }
 
