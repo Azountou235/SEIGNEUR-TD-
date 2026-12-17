@@ -96,27 +96,21 @@ async function buildAudience(sock) {
   return { jids: [...set], privacy, manual: hasManual };
 }
 
-// Sépare en formes homogènes : numéros d'abord (comme l'app officielle), LID en repli.
+// Sépare en formes homogènes. Forme « numéros » = celle de l'app officielle,
+// essayée EN PREMIER (on ne convertit plus les numéros en LID avant l'essai).
 async function splitForms(sock, jids) {
-  const pns = []; const lids = []; const seen = new Set();
-  const push = (j, list) => { if (j && !seen.has(j)) { seen.add(j); list.push(j); } };
+  const pns = []; const lids = []; const seenP = new Set(); const seenL = new Set();
+  const addP = (j) => { if (j && !seenP.has(j)) { seenP.add(j); pns.push(j); } };
+  const addL = (j) => { if (j && !seenL.has(j)) { seenL.add(j); lids.push(j); } };
   const mapping = sock.signalRepository?.lidMapping;
-  const toMap = [];
-  for (const j of jids) { if (isLid(j)) push(j, lids); else if (isPn(j)) toMap.push(j); }
-  if (typeof mapping?.getLIDForPN === 'function' && toMap.length && toMap.length <= 1500) {
+  for (const j of jids) { if (isLid(j)) addL(j); else if (isPn(j)) addP(j); }
+  if (typeof mapping?.getLIDForPN === 'function' && pns.length && pns.length <= 1500) {
     const res = await Promise.race([
-      Promise.allSettled(toMap.map(async (pn) => ({ pn, lid: normalize(await mapping.getLIDForPN(pn)) }))),
+      Promise.allSettled(pns.map(async (pn) => normalize(await mapping.getLIDForPN(pn)))),
       new Promise((r) => setTimeout(() => r(null), 5000)),
     ]);
-    if (res) {
-      for (const r of res) {
-        if (r.status === 'fulfilled' && r.value?.lid) push(r.value.lid, lids);
-        else if (r.status === 'fulfilled') push(r.value?.pn, pns);
-      }
-      return { pns, lids };
-    }
+    (res || []).forEach((r) => { if (r.status === 'fulfilled' && r.value) addL(r.value); });
   }
-  toMap.forEach((pn) => push(pn, pns));
   return { pns, lids };
 }
 
@@ -148,11 +142,11 @@ async function reachable(sock, jids) {
 }
 
 function watchAckErrors(sock, ids, ms = 7000) {
-  const wanted = new Set(ids); const failed = new Set();
+  const wanted = new Set(ids); const failed = new Map();
   return new Promise((resolve) => {
     const h = (ups) => {
       for (const u of Array.isArray(ups) ? ups : []) {
-        if (wanted.has(u?.key?.id) && u?.update?.status === 0) failed.add(u.key.id);
+        if (wanted.has(u?.key?.id) && u?.update?.status === 0) failed.set(u.key.id, String(u.update.messageStubParameters?.[0] || 'erreur'));
       }
     };
     try { sock.ev.on('messages.update', h); } catch { return resolve(failed); }
@@ -202,7 +196,7 @@ async function publishStatus(sock, content, jids, extras = {}) {
     if (!sent.length) continue;
     const failed = await watchAckErrors(sock, sent.map((s) => s.id));
     for (const s of sent) {
-      if (failed.has(s.id)) { diag.push(`${att.mode}: rejeté par le serveur`); continue; }
+      if (failed.has(s.id)) { diag.push(`${att.mode}: rejeté par le serveur (code ${failed.get(s.id)})`); continue; }
       parts.push({ key: { remoteJid: 'status@broadcast', fromMe: true, id: s.id }, statusJidList: s.list });
       count += s.list.length; mode = att.mode;
     }
@@ -212,15 +206,16 @@ async function publishStatus(sock, content, jids, extras = {}) {
   if (parts.length) return { ok: true, count, parts, mode };
 
   // Dernier recours : l'envoi natif de la bibliothèque (liste telle quelle).
+  const nativeList = pns.length ? pns : jids;
   try {
-    const sent = await sock.sendMessage('status@broadcast', content, { statusJidList: jids });
+    const sent = await sock.sendMessage('status@broadcast', content, { statusJidList: nativeList });
     if (sent?.key?.id) {
       const failed = await watchAckErrors(sock, [sent.key.id]);
       if (!failed.has(sent.key.id)) {
-        return { ok: true, count: jids.length, mode: 'natif',
-          parts: [{ key: { remoteJid: 'status@broadcast', fromMe: true, id: sent.key.id }, statusJidList: jids }] };
+        return { ok: true, count: nativeList.length, mode: 'natif',
+          parts: [{ key: { remoteJid: 'status@broadcast', fromMe: true, id: sent.key.id }, statusJidList: nativeList }] };
       }
-      diag.push('natif: rejeté par le serveur');
+      diag.push(`natif: rejeté par le serveur (code ${failed.get(sent.key.id)})`);
     }
   } catch (e) { diag.push(`natif: ${e.message}`); }
   console.warn('[STATUS] échec :', diag.join(' | '));
