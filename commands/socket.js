@@ -13,7 +13,16 @@
 // les vues uniques à une session déjà liée en navigateur.
 const { isOwner } = require('../utils/isOwner');
 const sessionContext = require('../utils/sessionContext');
-const deviceIdentity = require('../utils/deviceIdentity');
+// Nom exact : deviceIdentity.js (i majuscule) ; les écritures « deviceidentity » / « deviceldentity » sont acceptées.
+function loadDeviceIdentity() {
+  for (const name of ['../utils/deviceIdentity', '../utils/deviceidentity', '../utils/deviceldentity']) {
+    try { return require(name); } catch (error) {
+      if (!(error.code === 'MODULE_NOT_FOUND' && String(error.message).split('\n')[0].includes(name.slice(9)))) throw error;
+    }
+  }
+  throw new Error('utils/deviceIdentity.js est introuvable (nom attendu : deviceIdentity.js, avec un i majuscule)');
+}
+const deviceIdentity = loadDeviceIdentity();
 
 const USAGE = [
   '🔌 *SOCKET — identité de CE numéro*',
