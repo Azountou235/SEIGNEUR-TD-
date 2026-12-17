@@ -84,6 +84,8 @@ try {
       return code.match(/.{1,4}/g)?.join('-') || code;
     },
     looksLikeRefusal: () => false,
+    sessionIdentity: () => null,
+    diagnose: () => 'module deviceIdentity ABSENT (utils/deviceIdentity.js introuvable sur le panel)',
   };
 }
 
@@ -613,6 +615,7 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
   const decidedIdentity = deviceIdentity.mode(sessionId, { pairingCode: pairingByCode });
   const browser = deviceIdentity.browser(sessionId, { pairingCode: pairingByCode });
   logger.info(`[${sessionId}] Identité de l'appareil : ${browser.join(' / ')} · identité ${decidedIdentity}`);
+  logger.info(`[${sessionId}] Identité — ${deviceIdentity.diagnose(sessionId, { pairingCode: pairingByCode })}`);
   logger.info(`[${sessionId}] Liaison : registered=${!!state.creds.registered} • account=${!!state.creds.account} • me=${!!state.creds.me?.id} • plateforme=${state.creds.platform || 'inconnue'}`);
   const baileysLogger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'silent' });
 
@@ -662,6 +665,7 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
   sock.__sessionId = sessionId;
   sock.__creds = state.creds; // creds vivantes : platform = smbi/smba pour un compte WhatsApp Business
   sock.__identity = decidedIdentity;
+  sock.__identityDiag = deviceIdentity.diagnose(sessionId, { pairingCode: pairingByCode });
   // .etat : chats privés qui ont écrit au bot depuis CETTE connexion.
   // Remis à zéro à chaque reconnexion (voir events/messages.js pour le remplissage).
   sock.__newChats = new Set();
