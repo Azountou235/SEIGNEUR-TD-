@@ -180,7 +180,7 @@ async function publishStatus(sock, content, jids, extras = {}) {
   if (!attempts.length) return { ok: false, count: 0, parts: [], error: 'aucun destinataire valide' };
 
   const SIZE = 500;
-  const parts = []; let lastError = null; let mode = null; let count = 0;
+  const parts = []; let lastError = null; let mode = null; let count = 0; const diag = [];
 
   for (const att of attempts) {
     const sent = [];
@@ -188,7 +188,7 @@ async function publishStatus(sock, content, jids, extras = {}) {
       let list = att.list.slice(i, i + SIZE);
       const probe = await reachable(sock, list);
       if (probe.ok) list = list.filter((j) => probe.set.has(j));
-      if (!list.length) { lastError = 'aucun appareil joignable dans cette tranche'; continue; }
+      if (!list.length) { diag.push(`${att.mode}: aucun appareil joignable`); continue; }
       try {
         const full = generateWAMessageFromContent('status@broadcast', gen, { userJid: sock.user?.id });
         await sock.relayMessage('status@broadcast', full.message, {
@@ -197,19 +197,34 @@ async function publishStatus(sock, content, jids, extras = {}) {
           ...(att.addressing ? { additionalAttributes: { addressing_mode: att.addressing } } : {}),
         });
         sent.push({ id: full.key.id, list });
-      } catch (e) { lastError = e.message; }
+      } catch (e) { diag.push(`${att.mode}: relay ${e.message}`); }
     }
     if (!sent.length) continue;
     const failed = await watchAckErrors(sock, sent.map((s) => s.id));
     for (const s of sent) {
-      if (failed.has(s.id)) { lastError = `rejeté par le serveur (forme ${att.mode})`; continue; }
+      if (failed.has(s.id)) { diag.push(`${att.mode}: rejeté par le serveur`); continue; }
       parts.push({ key: { remoteJid: 'status@broadcast', fromMe: true, id: s.id }, statusJidList: s.list });
       count += s.list.length; mode = att.mode;
     }
     if (parts.length) break; // forme acceptée : on ne double pas les publications
   }
 
-  return parts.length ? { ok: true, count, parts, mode } : { ok: false, count: 0, parts: [], error: lastError || 'échec' };
+  if (parts.length) return { ok: true, count, parts, mode };
+
+  // Dernier recours : l'envoi natif de la bibliothèque (liste telle quelle).
+  try {
+    const sent = await sock.sendMessage('status@broadcast', content, { statusJidList: jids });
+    if (sent?.key?.id) {
+      const failed = await watchAckErrors(sock, [sent.key.id]);
+      if (!failed.has(sent.key.id)) {
+        return { ok: true, count: jids.length, mode: 'natif',
+          parts: [{ key: { remoteJid: 'status@broadcast', fromMe: true, id: sent.key.id }, statusJidList: jids }] };
+      }
+      diag.push('natif: rejeté par le serveur');
+    }
+  } catch (e) { diag.push(`natif: ${e.message}`); }
+  console.warn('[STATUS] échec :', diag.join(' | '));
+  return { ok: false, count: 0, parts: [], error: diag.join(' | ') || lastError || 'échec' };
 }
 
 /** Statut de groupe via relayMessage (sans sock.sendGroupStatus). */
