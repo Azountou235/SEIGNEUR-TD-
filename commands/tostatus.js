@@ -11,6 +11,8 @@ const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const { isOwner } = require('../utils/isOwner');
 const settingsStore = require('../utils/settingsStore');
 const statusLog = require('../utils/statusLog');
+const { buildAudience, publishStatus } = require('../utils/statusSender');
+const { ensureFfmpeg } = require('../utils/ffmpeg');
 
 const execFileAsync = promisify(execFile);
 
@@ -180,38 +182,19 @@ async function audioToStatusVideo(buffer) {
   }
 }
 
-// Liste des destinataires du statut :
-// 1) les numéros définis avec .setstatusviewers (s'il y en a) ;
-// 2) sinon les contacts connus du socket (sock.store) ;
-// 3) sinon tous les membres des groupes où le bot est présent.
-// Le numéro du bot est toujours ajouté.
-async function getStatusJidList(sock) {
-  const set = new Set();
-  const add = (id) => {
-    if (!id || typeof id !== 'string') return;
-    if (id.endsWith('@s.whatsapp.net')) set.add(id.replace(/:\d+@/, '@'));
-  };
-
-  const viewers = settingsStore.get('statusViewers', []);
-  if (viewers.length) {
-    viewers.forEach((n) => add(`${String(n).replace(/\D/g, '')}@s.whatsapp.net`));
-  } else {
-    const contacts = sock.store?.contacts;
-    if (contacts) {
-      Object.values(contacts).forEach((c) => add(c?.phoneNumber || c?.id));
-    }
-    if (set.size === 0) {
-      try {
-        const groups = await sock.groupFetchAllParticipating();
-        Object.values(groups || {}).forEach((g) => {
-          (g.participants || []).forEach((p) => add(p.phoneNumber || p.id));
-        });
-      } catch { /* on retombe sur le numéro du bot seul */ }
-    }
-  }
-
-  add(sock.user?.id);
-  return [...set];
+// Convertit n'importe quel audio en note vocale (ogg/opus) pour un rendu
+// identique à un vrai vocal WhatsApp (waveform + micro).
+async function toVoiceNote(buffer) {
+  const ff = await ensureFfmpeg();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tostatus-ptt-'));
+  const inp = path.join(dir, 'in'); const out = path.join(dir, 'out.ogg');
+  try {
+    fs.writeFileSync(inp, buffer);
+    await execFileAsync(ff, ['-hide_banner', '-loglevel', 'error', '-y', '-i', inp, '-vn',
+      '-c:a', 'libopus', '-b:a', '32k', '-ar', '48000', '-ac', '1', '-f', 'ogg', out],
+    { timeout: 120000, maxBuffer: 8 * 1024 * 1024 });
+    return fs.readFileSync(out);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
 module.exports = {
@@ -223,7 +206,8 @@ module.exports = {
 
     if (!isOwner(msg)) return reply('🚫 Seul le owner peut publier sur le statut.');
 
-    const statusText = args.join(' ').trim();
+    const wantVideo = /^(video|vid|vidéo)$/i.test(args[0] || '');
+    const statusText = (wantVideo ? args.slice(1) : args).join(' ').trim();
     const own = unwrapMessage(msg.message);
     const quoted = unwrapMessage(msg.message?.extendedTextMessage?.contextInfo?.quotedMessage);
 
@@ -238,14 +222,19 @@ module.exports = {
         '📝 Texte : *.tostatus Mon texte*\n' +
         '🖼️ Image : réponds à une image\n' +
         '🎬 Vidéo : réponds à une vidéo\n' +
-        '🎙️ Audio / vocal : réponds à un audio (converti en vidéo)'
+        '🎙️ Audio / vocal : réponds à un audio (publié en vrai vocal)\n' +
+        '🎞️ Ancien rendu vidéo stylée : *.tostatus video* en répondant à un audio'
       );
     }
 
     await sock.sendMessage(chatJid, { react: { text: '⏳', key: msg.key } });
 
     try {
-      const statusJidList = await getStatusJidList(sock);
+      const aud = await buildAudience(sock);
+      const statusJidList = aud.jids;
+      if (!aud.manual && aud.privacy !== 'contacts') {
+        await reply(`⚠️ Ta confidentialité de statut est « ${aud.privacy} » : WhatsApp ne permet pas au bot de lire la liste exacte. Définis-la avec *.setstatusviewers* pour limiter aux bons contacts.`);
+      }
       if (statusJidList.length === 0) {
         throw new Error('Aucun destinataire trouvé. Ajoutes-en avec .setstatusviewers <numéros>.');
       }
@@ -266,40 +255,42 @@ module.exports = {
         const audioBuffer = await streamToBuffer(audio, 'audio');
         if (!audioBuffer.length) throw new Error('Média introuvable — transfère-le à nouveau et réessaie.');
 
-        const secs = Number(audio.seconds) || 0;
-        if (secs > 120) {
-          await reply(`🎞️ Conversion en cours (audio de ${formatTime(secs)})… cela peut prendre quelques minutes.`);
+        if (wantVideo) {
+          // Mode optionnel : .tostatus video  (audio -> vidéo stylée)
+          const secs = Number(audio.seconds) || 0;
+          if (secs > 120) await reply(`🎞️ Conversion en cours (audio de ${formatTime(secs)})… cela peut prendre quelques minutes.`);
+          const videoBuffer = await audioToStatusVideo(audioBuffer);
+          content = { video: videoBuffer, mimetype: 'video/mp4', caption: statusText || audio.caption || '' };
+          label = '🎞️ Audio (converti en vidéo)';
+        } else {
+          // Par défaut : VRAI vocal WhatsApp (micro + waveform), pas une vidéo.
+          const isOgg = /ogg|opus/i.test(audio.mimetype || '');
+          const buf = audio.ptt && isOgg ? audioBuffer : await toVoiceNote(audioBuffer);
+          content = {
+            audio: buf,
+            mimetype: 'audio/ogg; codecs=opus',
+            ptt: true,
+            ...(audio.seconds ? { seconds: Number(audio.seconds) } : {}),
+          };
+          label = audio.ptt ? '🎙️ Note vocale' : '🔊 Audio (en note vocale)';
         }
-
-        const videoBuffer = await audioToStatusVideo(audioBuffer);
-        content = {
-          video: videoBuffer,
-          mimetype: 'video/mp4',
-          caption: statusText || audio.caption || '',
-        };
-        label = audio.ptt ? '🎙️ Note vocale (convertie en vidéo)' : '🔊 Audio (converti en vidéo)';
       } else {
         content = { text: statusText || quotedText, backgroundColor: '#000000', font: 0 };
         label = '📝 Texte';
       }
 
-      const sent = await sock.sendMessage('status@broadcast', content, { statusJidList });
+      const res = await publishStatus(sock, content, statusJidList);
+      if (!res.ok) throw new Error(`Le statut n'a pas pu être distribué : ${res.error}`);
 
-      // On garde la clé du statut pour pouvoir le supprimer avec .delstatus.
-      if (sent?.key?.id) {
-        const preview = String(content.caption || content.text || '').replace(/\s+/g, ' ').trim().slice(0, 30);
-        statusLog.add({
-          key: { remoteJid: 'status@broadcast', fromMe: true, id: sent.key.id },
-          statusJidList,
-          label,
-          preview,
-        });
-      } else {
-        console.warn('[TOSTATUS] Clé du statut introuvable : suppression impossible avec .delstatus');
+      // Une entrée par tranche pour que .delstatus puisse tout supprimer.
+      const preview = String(content.caption || content.text || '').replace(/\s+/g, ' ').trim().slice(0, 30);
+      for (const part of res.parts) {
+        statusLog.add({ key: part.key, statusJidList: part.statusJidList, label, preview });
       }
+      const sent = { count: res.count, mode: res.mode };
 
       await sock.sendMessage(chatJid, { react: { text: '✅', key: msg.key } });
-      await reply(`✅ Statut ${label} publié, visible par ${statusJidList.length} contact(s).`);
+      await reply(`✅ Statut ${label} publié, envoyé à ${sent.count} contact(s) joignable(s) (adressage ${sent.mode}).`);
     } catch (e) {
       console.error('[TOSTATUS ERROR]', e);
       await sock.sendMessage(chatJid, { react: { text: '❌', key: msg.key } });
