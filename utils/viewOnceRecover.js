@@ -46,6 +46,7 @@ function sessionInfo(sock) {
     sessionId: sock?.__sessionId,
     identity: sock?.__identity,
     business: /^smb/i.test(String(sock?.__creds?.platform || '')),
+    identityDiag: sock?.__identityDiag,
   };
 }
 
@@ -201,10 +202,12 @@ function explain(res) {
       } else {
         cause = `• Ce numéro est en identité *${identite}* : si cette vue unique est arrivée avant le démarrage du bot, elle est perdue. Teste avec une *nouvelle* vue unique.`;
       }
+      const diag = res.identityDiag && res.identity !== 'smb' ? `\n\n🧬 Identité : ${res.identityDiag}` : '';
       return '❌ *WhatsApp n\'a pas transmis le contenu de cette vue unique à ce bot.*\n\n'
         + 'Il n\'a reçu qu\'une enveloppe vide : aucun code ne peut la rouvrir.\n'
         + `${cause}\n`
         + '• Une vue unique reçue *avant* le démarrage du bot ne peut plus être récupérée.'
+        + diag
         + debug;
     }
     case 'nomedia':
