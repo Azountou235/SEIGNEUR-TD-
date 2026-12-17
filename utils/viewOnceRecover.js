@@ -191,12 +191,13 @@ function explain(res) {
       const identite = res.identity || 'web';
       let cause;
       if (res.business && res.identity !== 'smb') {
-        cause = `• Ton compte est *WhatsApp Business* lié en identité *${identite}* : WhatsApp ne livre pas les vues uniques dans ce cas.\n`
-          + `• Pour essayer l'identité Business : supprime le dossier *sessions/${id}* sur le panel, redémarre, puis relie le numéro par *code* (appliquée automatiquement).`;
+        cause = `• Ton compte est *WhatsApp Business* en identité *${identite}* (repli ou réglage manuel) : WhatsApp ne livre pas les vues uniques dans ce cas.\n`
+          + '• Tape *.socket reset* puis redémarre le bot : l\'identité Business sera appliquée automatiquement.';
       } else if (res.business) {
-        cause = '• Ton compte est *WhatsApp Business* déjà lié en identité Business, mais WhatsApp n\'a pas livré cette vue unique : c\'est une limite côté WhatsApp.';
+        cause = '• Ton compte est *WhatsApp Business* en identité Business (SMB_ANDROID), mais WhatsApp n\'a pas livré cette vue unique.\n'
+          + '• Teste avec une *nouvelle* vue unique envoyée après le dernier redémarrage. Si ça reste vide, c\'est une limite côté WhatsApp pour ce compte (l\'identité est fixée à la liaison).';
       } else if (identite === 'web') {
-        cause = `• Ce numéro est lié en identité *web*. Supprime le dossier *sessions/${id}*, redémarre, puis relie-le par code.`;
+        cause = '• Ce numéro est en identité *web*. Tape *.socket reset* puis redémarre le bot : il passera en identité Android.';
       } else {
         cause = `• Ce numéro est en identité *${identite}* : si cette vue unique est arrivée avant le démarrage du bot, elle est perdue. Teste avec une *nouvelle* vue unique.`;
       }
