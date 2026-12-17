@@ -10,6 +10,7 @@ const { promisify } = require('util');
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const { isOwner } = require('../utils/isOwner');
 const { ensureFfmpeg } = require('../utils/ffmpeg');
+const { sendGroupStatus } = require('../utils/statusSender');
 
 const execFileAsync = promisify(execFile);
 
@@ -269,13 +270,6 @@ module.exports = {
       return;
     }
 
-    if (typeof sock.sendGroupStatus !== 'function') {
-      await sock.sendMessage(jid, {
-        text: '❌ gcstatus : sendGroupStatus() est introuvable. Cette commande n\'est pas disponible avec la bibliothèque Baileys officielle.',
-      }, { quoted: msg });
-      return;
-    }
-
     await sock.sendMessage(jid, { react: { text: '⏳', key: msg.key } });
 
     try {
@@ -296,26 +290,23 @@ module.exports = {
         const buffer = await downloadMediaBuffer(quotedMessage.audioMessage, 'audio');
         if (!buffer.length) throw new Error('Média introuvable sur les serveurs WhatsApp — transfère-le à nouveau et réessaie.');
 
-        const secs = Number(quotedMessage.audioMessage.seconds) || 0;
-        if (secs > 120) {
-          await sock.sendMessage(jid, {
-            text: `🎞️ Conversion en cours (audio de ${formatTime(secs)})… cela peut prendre quelques minutes.`,
-          }, { quoted: msg });
-        }
-
-        const videoBuffer = await audioToStatusVideo(buffer);
-        content = { video: videoBuffer, mimetype: 'video/mp4', caption: quotedMessage.audioMessage.caption || '' };
-        label = quotedMessage.audioMessage.ptt ? '🎙️ Note vocale (convertie en vidéo)' : '🔊 Audio (converti en vidéo)';
+        const src = quotedMessage.audioMessage;
+        const ptt = !!src.ptt;
+        content = {
+          audio: buffer,
+          mimetype: src.mimetype || (ptt ? 'audio/ogg; codecs=opus' : 'audio/mpeg'),
+          ptt,
+          ...(src.seconds ? { seconds: Number(src.seconds) } : {}),
+        };
+        label = ptt ? '🎙️ Note vocale' : '🔊 Audio';
       } else {
         content = { text: textInput };
         options = { backgroundColor: toArgb(color || randomColor()), font: 2 };
         label = `📝 Texte${color ? ` (couleur : ${colorInput})` : ''}`;
       }
 
-      const sent = options
-        ? await sock.sendGroupStatus(targetGroupId, content, options)
-        : await sock.sendGroupStatus(targetGroupId, content);
-      console.log('[gcstatus] sendGroupStatus id:', sent?.key?.id || 'aucun');
+      const sent = await sendGroupStatus(sock, targetGroupId, content, options || {});
+      console.log('[gcstatus] statut de groupe id:', sent?.key?.id || 'aucun');
 
       await sock.sendMessage(jid, { react: { text: '✅', key: msg.key } });
       await sock.sendMessage(sender, { text: `✅ Statut de groupe ${label} publié.` });
