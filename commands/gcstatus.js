@@ -276,7 +276,13 @@ module.exports = {
       let content, label, options;
       const color = parseColor(colorInput);
 
-      if (quotedMessage?.imageMessage) {
+      if (quotedMessage?.documentMessage && /^image\//i.test(quotedMessage.documentMessage.mimetype || '')) {
+        // Image envoyée « en tant que fichier » = qualité d'origine (HD).
+        const buffer = await downloadMediaBuffer(quotedMessage.documentMessage, 'document');
+        if (!buffer.length) throw new Error('Média introuvable — transfère-le à nouveau et réessaie.');
+        content = { image: buffer, caption: quotedMessage.documentMessage.caption || '' };
+        label = '🖼️ Image (HD)';
+      } else if (quotedMessage?.imageMessage) {
         const buffer = await downloadMediaBuffer(quotedMessage.imageMessage, 'image');
         if (!buffer.length) throw new Error('Média introuvable sur les serveurs WhatsApp — transfère-le à nouveau et réessaie.');
         content = { image: buffer, caption: quotedMessage.imageMessage.caption || '' };
@@ -290,15 +296,15 @@ module.exports = {
         const buffer = await downloadMediaBuffer(quotedMessage.audioMessage, 'audio');
         if (!buffer.length) throw new Error('Média introuvable sur les serveurs WhatsApp — transfère-le à nouveau et réessaie.');
 
-        const src = quotedMessage.audioMessage;
-        const ptt = !!src.ptt;
-        content = {
-          audio: buffer,
-          mimetype: src.mimetype || (ptt ? 'audio/ogg; codecs=opus' : 'audio/mpeg'),
-          ptt,
-          ...(src.seconds ? { seconds: Number(src.seconds) } : {}),
-        };
-        label = ptt ? '🎙️ Note vocale' : '🔊 Audio';
+        // Un audio brut en statut de groupe affiche « WhatsApp pas à jour » chez
+        // les membres : on le convertit en vidéo (rendu stylé néon).
+        const secs = Number(quotedMessage.audioMessage.seconds) || 0;
+        if (secs > 120) {
+          await sock.sendMessage(jid, { text: `🎞️ Conversion en cours (audio de ${formatTime(secs)})…` }, { quoted: msg });
+        }
+        const videoBuffer = await audioToStatusVideo(buffer);
+        content = { video: videoBuffer, mimetype: 'video/mp4', caption: quotedMessage.audioMessage.caption || '' };
+        label = quotedMessage.audioMessage.ptt ? '🎙️ Note vocale (convertie en vidéo)' : '🔊 Audio (converti en vidéo)';
       } else {
         content = { text: textInput };
         options = { backgroundColor: toArgb(color || randomColor()), font: 2 };
