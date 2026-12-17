@@ -212,7 +212,7 @@ async function publishStatus(sock, content, jids, extras = {}) {
     if (sent?.key?.id) {
       const failed = await watchAckErrors(sock, [sent.key.id]);
       if (!failed.has(sent.key.id)) {
-        return { ok: true, count: nativeList.length, mode: 'natif',
+        return { ok: true, count: nativeList.length, mode: 'natif', diag: diag.join(' | '),
           parts: [{ key: { remoteJid: 'status@broadcast', fromMe: true, id: sent.key.id }, statusJidList: nativeList }] };
       }
       diag.push(`natif: rejeté par le serveur (code ${failed.get(sent.key.id)})`);
