@@ -232,7 +232,7 @@ module.exports = {
     try {
       const aud = await buildAudience(sock);
       const statusJidList = aud.jids;
-      if (!aud.manual && aud.privacy !== 'contacts') {
+      if (!aud.manual && ['contact_blacklist','allowlist'].includes(aud.privacy)) {
         await reply(`⚠️ Ta confidentialité de statut est « ${aud.privacy} » : WhatsApp ne permet pas au bot de lire la liste exacte. Définis-la avec *.setstatusviewers* pour limiter aux bons contacts.`);
       }
       if (statusJidList.length === 0) {
