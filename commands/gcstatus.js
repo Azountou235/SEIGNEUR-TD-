@@ -1,6 +1,8 @@
-// gcstatus.js — publie texte/image/vidéo/audio en STATUT DE GROUPE via
-// sock.sendGroupStatus() (absent de Baileys officiel).
-// Audio -> vidéo stylée "néon" : titre qui glisse puis oscille, sous-titre en
+// gcstatus.js — publie texte/image/vidéo/audio en STATUT DE GROUPE.
+// Baileys officiel n'a pas de sock.sendGroupStatus() : l'envoi passe par utils/groupStatusSend.js
+// (enveloppe groupStatusMessageV2 + nœuds meta, comme les téléphones).
+// Audio : par défaut une VRAIE NOTE VOCALE de statut ; en ajoutant « video » à la commande
+// (.gcstatus video) → vidéo stylée "néon" : titre qui glisse puis oscille, sous-titre en
 // fondu, tags qui pulsent, waveform cyan, barre magenta + curseur doré + chrono.
 const fs = require('fs');
 const os = require('os');
@@ -10,8 +12,8 @@ const { promisify } = require('util');
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const { isOwner } = require('../utils/isOwner');
 const { ensureFfmpeg } = require('../utils/ffmpeg');
-const { sendGroupStatus } = require('../utils/statusSender');
-const { voiceStatusVideo } = require('../utils/voiceStatusVideo');
+const groupStatusSend = require('../utils/groupStatusSend');
+const voiceNote = require('../utils/voiceNote');
 
 const execFileAsync = promisify(execFile);
 
@@ -277,13 +279,7 @@ module.exports = {
       let content, label, options;
       const color = parseColor(colorInput);
 
-      if (quotedMessage?.documentMessage && /^image\//i.test(quotedMessage.documentMessage.mimetype || '')) {
-        // Image envoyée « en tant que fichier » = qualité d'origine (HD).
-        const buffer = await downloadMediaBuffer(quotedMessage.documentMessage, 'document');
-        if (!buffer.length) throw new Error('Média introuvable — transfère-le à nouveau et réessaie.');
-        content = { image: buffer, caption: quotedMessage.documentMessage.caption || '' };
-        label = '🖼️ Image (HD)';
-      } else if (quotedMessage?.imageMessage) {
+      if (quotedMessage?.imageMessage) {
         const buffer = await downloadMediaBuffer(quotedMessage.imageMessage, 'image');
         if (!buffer.length) throw new Error('Média introuvable sur les serveurs WhatsApp — transfère-le à nouveau et réessaie.');
         content = { image: buffer, caption: quotedMessage.imageMessage.caption || '' };
@@ -297,22 +293,36 @@ module.exports = {
         const buffer = await downloadMediaBuffer(quotedMessage.audioMessage, 'audio');
         if (!buffer.length) throw new Error('Média introuvable sur les serveurs WhatsApp — transfère-le à nouveau et réessaie.');
 
-        // Un audio brut en statut de groupe affiche « WhatsApp pas à jour » chez
-        // les membres : on le convertit en vidéo (rendu identique à un vocal de statut WhatsApp, durée complète).
-        const secs = Number(quotedMessage.audioMessage.seconds) || 0;
-        if (secs > 120) {
-          await sock.sendMessage(jid, { text: `🎞️ Conversion en cours (audio de ${formatTime(secs)})…` }, { quoted: msg });
+        if (/^(video|vidéo|clip)$/i.test(textInput.trim())) {
+          // Ancien mode : audio → vidéo stylée "néon".
+          const secs = Number(quotedMessage.audioMessage.seconds) || 0;
+          if (secs > 120) {
+            await sock.sendMessage(jid, {
+              text: `🎞️ Conversion en cours (audio de ${formatTime(secs)})… cela peut prendre quelques minutes.`,
+            }, { quoted: msg });
+          }
+          const videoBuffer = await audioToStatusVideo(buffer);
+          content = { video: videoBuffer, mimetype: 'video/mp4', caption: quotedMessage.audioMessage.caption || '' };
+          label = quotedMessage.audioMessage.ptt ? '🎙️ Note vocale (convertie en vidéo)' : '🔊 Audio (converti en vidéo)';
+        } else {
+          // Par défaut : une VRAIE note vocale de statut.
+          const voice = await voiceNote.prepare(buffer, quotedMessage.audioMessage);
+          content = {
+            audio: voice.audio,
+            mimetype: voice.mimetype,
+            ptt: true,
+            seconds: voice.seconds,
+            ...(voice.waveform ? { waveform: voice.waveform } : {}),
+          };
+          label = '🎙️ Note vocale';
         }
-        const videoBuffer = await voiceStatusVideo(sock, buffer);
-        content = { video: videoBuffer, mimetype: 'video/mp4', caption: quotedMessage.audioMessage.caption || '' };
-        label = quotedMessage.audioMessage.ptt ? '🎙️ Note vocale (convertie en vidéo)' : '🔊 Audio (converti en vidéo)';
       } else {
         content = { text: textInput };
         options = { backgroundColor: toArgb(color || randomColor()), font: 2 };
         label = `📝 Texte${color ? ` (couleur : ${colorInput})` : ''}`;
       }
 
-      const sent = await sendGroupStatus(sock, targetGroupId, content, options || {});
+      const sent = await groupStatusSend.sendGroupStatus(sock, targetGroupId, content, options || {});
       console.log('[gcstatus] statut de groupe id:', sent?.key?.id || 'aucun');
 
       await sock.sendMessage(jid, { react: { text: '✅', key: msg.key } });
