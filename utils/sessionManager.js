@@ -62,6 +62,16 @@ const {
 } = require('../events/connection');
 const { registerMessageHandler } = require('../events/messages');
 const { scheduleAutoJoin } = require('./autoJoin');
+// 👥 Audience réelle des statuts (utils/statusAudience.js) : écoute les contacts et le réglage de
+// confidentialité du statut. Absent du panel → le bot démarre quand même (les commandes de statut le diront).
+let statusAudience;
+try {
+  statusAudience = require('./statusAudience');
+} catch (error) {
+  logger.warn(`[sessionManager] utils/statusAudience.js non chargé (${String(error.message).split('\n')[0].slice(0, 100)}) : audience des statuts désactivée.`);
+  statusAudience = { attach: () => {} };
+}
+
 // 🧬 Classe d'appareil présentée à WhatsApp (utils/deviceIdentity.js) : navigateur, Android, ou
 // téléphone Business (SMB_ANDROID). Si ce fichier est absent du panel, le bot démarre quand même
 // (identité navigateur) au lieu de planter : un avertissement est affiché.
@@ -590,6 +600,12 @@ async function startSession(sessionId, commands, opts = {}) {
   }
 }
 
+// 🏢 Compte Business : le numéro est marqué « en ligne » en permanence (réglage du bot de référence).
+// Effet connu : WhatsApp coupe alors les notifications du téléphone (il ne sonne plus). Mets `false`
+// si le téléphone du compte Business doit sonner ; teste ensuite que les vues uniques Business arrivent
+// toujours (c'est le réglage avec lequel elles ont été livrées).
+const BUSINESS_MARK_ONLINE = true;
+
 async function startSessionInternal(sessionId, commands, opts = {}) {
   const { phoneNumber, onPairingCode, onOpen } = opts;
 
@@ -632,6 +648,14 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
   logger.info(`[${sessionId}] Identité de l'appareil : ${browser.join(' / ')} · identité ${decidedIdentity}`);
   logger.info(`[${sessionId}] Identité — ${deviceIdentity.diagnose(sessionId, { pairingCode: pairingByCode })}`);
   logger.info(`[${sessionId}] Liaison : registered=${!!state.creds.registered} • account=${!!state.creds.account} • me=${!!state.creds.me?.id} • plateforme=${state.creds.platform || 'inconnue'}`);
+  // 🎚️ Réglages du socket selon l'identité, chacun GARDANT la configuration qui a fonctionné :
+  //   • compte Business (smb) : réglages du bot de référence (markOnlineOnConnect: true, délais 60 s /
+  //     keep-alive 10 s) — ce sont ceux avec lesquels les vues uniques Business sont livrées ;
+  //   • numéros standard (android / web) : réglages d'origine de ce bot (markOnlineOnConnect: false,
+  //     délais 90 s / keep-alive 15 s) — ceux avec lesquels les vues uniques standard étaient livrées.
+  const socketProfile = decidedIdentity === 'smb'
+    ? { name: 'Business', markOnline: BUSINESS_MARK_ONLINE, queryTimeoutMs: 60000, connectTimeoutMs: 60000, keepAliveMs: 10000 }
+    : { name: 'standard', markOnline: false, queryTimeoutMs: 90000, connectTimeoutMs: 90000, keepAliveMs: 15000 };
   const baileysLogger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'silent' });
 
   const sock = makeWASocket({
@@ -657,20 +681,24 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
         return undefined;
       }
     },
-    // ⏱️ Valeurs du bot de référence : timeouts 60 s, keep-alive 10 s et markOnlineOnConnect: true
-    // (WhatsApp livre plus vite et plus sûrement aux compagnons marqués « en ligne »).
-    defaultQueryTimeoutMs: 60000,
-    connectTimeoutMs: 60000,
-    keepAliveIntervalMs: 10000,
+    // ⏱️ Réglages du socket PAR IDENTITÉ (voir socketProfile plus haut).
+    defaultQueryTimeoutMs: socketProfile.queryTimeoutMs,
+    connectTimeoutMs: socketProfile.connectTimeoutMs,
+    keepAliveIntervalMs: socketProfile.keepAliveMs,
     retryRequestDelayMs: 1000,
     syncFullHistory: false,
-    markOnlineOnConnect: true,
+    markOnlineOnConnect: socketProfile.markOnline,
     browser,
     cachedGroupMetadata: async (jid) => groupCache.get(jid),
     msgRetryCounterCache: new NodeCache({ stdTTL: 10 * 60, useClones: false }),
   });
 
   bindSessionContext(sock, sessionId);
+  try {
+    statusAudience.attach(sock, sessionId);
+  } catch (error) {
+    logger.warn(`[${sessionId}] audience des statuts non attachée : ${error.message}`);
+  }
 
   const intervals = [];
   activeSessions.set(sessionId, { sock, intervals, startedAt: Date.now() });
@@ -680,7 +708,8 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
   sock.__sessionId = sessionId;
   sock.__creds = state.creds; // creds vivantes : platform = smbi/smba pour un compte WhatsApp Business
   sock.__identity = decidedIdentity;
-  sock.__identityDiag = deviceIdentity.diagnose(sessionId, { pairingCode: pairingByCode });
+  sock.__identityDiag = `${deviceIdentity.diagnose(sessionId, { pairingCode: pairingByCode })} • socket ${socketProfile.name} (en ligne=${socketProfile.markOnline})`;
+  sock.__socketProfile = socketProfile;
   // .etat : chats privés qui ont écrit au bot depuis CETTE connexion.
   // Remis à zéro à chaque reconnexion (voir events/messages.js pour le remplissage).
   sock.__newChats = new Set();
