@@ -72,6 +72,17 @@ try {
   statusAudience = { attach: () => {} };
 }
 
+// 🩺 Pont des statuts « visibles par tous » (utils/streamHealth.js) : sans lui, la bibliothèque refuse ces
+// statuts sans les lire (ni vue automatique, ni .statusreact). Absent du panel → le bot démarre quand même.
+let streamHealth;
+try {
+  streamHealth = require('./streamHealth');
+} catch (error) {
+  logger.warn(`[sessionManager] utils/streamHealth.js non chargé (${String(error.message).split('\n')[0].slice(0, 100)}) : pont des statuts désactivé.`);
+  streamHealth = { install: () => {}, libraryVersion: () => '?' };
+}
+let libraryLogged = false;
+
 // 🧬 Classe d'appareil présentée à WhatsApp (utils/deviceIdentity.js) : navigateur, Android, ou
 // téléphone Business (SMB_ANDROID). Si ce fichier est absent du panel, le bot démarre quand même
 // (identité navigateur) au lieu de planter : un avertissement est affiché.
@@ -692,6 +703,18 @@ async function startSessionInternal(sessionId, commands, opts = {}) {
     cachedGroupMetadata: async (jid) => groupCache.get(jid),
     msgRetryCounterCache: new NodeCache({ stdTTL: 10 * 60, useClones: false }),
   });
+
+  // La version RÉELLEMENT installée sur le panel (la plage ^7.0.0-rc.9 du package.json suit les nouvelles
+  // versions à chaque réinstallation) : indispensable pour comprendre un changement de comportement.
+  if (!libraryLogged) {
+    libraryLogged = true;
+    logger.info(`[sessionManager] bibliothèque WhatsApp installée : @whiskeysockets/baileys ${streamHealth.libraryVersion()}`);
+  }
+  try {
+    streamHealth.install(sock);
+  } catch (error) {
+    logger.warn(`[${sessionId}] pont des statuts non installé : ${error.message}`);
+  }
 
   bindSessionContext(sock, sessionId);
   try {

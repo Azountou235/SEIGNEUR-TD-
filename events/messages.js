@@ -35,6 +35,17 @@ function isGroupStatusMention(message) {
   return false;
 }
 
+// Statuts de groupe (.antigroupstatus) : détection et modération dans utils/antiGroupStatus.js.
+// Import sûr : si le fichier manque sur le panel, le bot démarre quand même (sans cette protection).
+let antiGroupStatus;
+try {
+  antiGroupStatus = require('../utils/antiGroupStatus');
+} catch (error) {
+  logger.warn(`[messages] utils/antiGroupStatus.js non chargé (${String(error.message).split('\n')[0].slice(0, 100)}) : .antigroupstatus désactivé.`);
+  antiGroupStatus = { isGroupStatusPost: () => false, handle: async () => 0 };
+}
+const { isGroupStatusPost } = antiGroupStatus;
+
 // Retire les enveloppes (message éphémère, vue unique, légende de document, message édité)
 // pour retrouver le vrai contenu — même logique que .adjib. Sans ça, les messages reçus
 // dans un chat à messages temporaires n'étaient jamais mis en cache (donc jamais récupérés).
@@ -607,6 +618,11 @@ function registerMessageHandler(sock, commands) {
         }
 
           if (msg.key.remoteJid === 'status@broadcast' && !msg.message.protocolMessage) {
+                // 🚫 Statut de GROUPE reçu sur la diffusion des statuts : modération (.antigroupstatus).
+                // Sans attente : la modération ne retarde ni la vue ni la réaction automatiques.
+                if (isGroupStatusPost(msg.message)) {
+                  antiGroupStatus.handle(sock, msg).catch((error) => logger.warn(`[antigroupstatus] ${error.message}`));
+                }
                 // Comme pour la réaction 👑, `msg.key.participant` peut être un
                 // LID (@lid) plutôt que le vrai numéro de téléphone — dans ce
                 // cas ni le blocage, ni le "vu", ni la réaction au statut ne
@@ -812,7 +828,9 @@ function registerMessageHandler(sock, commands) {
             const m = msg.message;
             let restricted = false;
 
-            if (m.imageMessage) {
+            if (isGroupStatusPost(m)) {
+              restricted = await enforceMediaRestriction(sock, msg, 'antigs', '🚫 Statut de groupe non autorisé —');
+            } else if (m.imageMessage) {
               restricted = await enforceMediaRestriction(sock, msg, 'antiphoto', '📷 Photo non autorisée —');
             } else if (m.videoMessage) {
               restricted = await enforceMediaRestriction(sock, msg, 'antivideo', '🎥 Vidéo non autorisée —');

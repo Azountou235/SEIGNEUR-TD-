@@ -10,10 +10,13 @@
  * `<meta is_group_status="true" origin="group_status">` — sans eux le serveur peut acquitter l'envoi et
  * ne RIEN distribuer aux membres du groupe (Baileys #2903).
  *
- * 1. voie principale : `generateWAMessage` prépare/chiffre le média, on enveloppe en
+ * 1. Baileys 7.x : prise en charge NATIVE (`sock.sendMessage(groupe, contenu, { groupStatus: true })`) — la
+ *    bibliothèque enveloppe le contenu ET ajoute elle-même les nœuds meta : on n'ajoute rien (sinon ils
+ *    seraient en double) ;
+ * 2. versions rc (sans prise en charge native) : `generateWAMessage` prépare/chiffre le média, on enveloppe en
  *    groupStatusMessageV2 + messageSecret, et on relaie avec les nœuds meta — la forme exacte reçue
- *    par les téléphones ;
- * 2. repli : `sock.sendGroupStatus` de la bibliothèque, si elle existe.
+ *    par les téléphones (voie du bot de référence) ;
+ * 3. repli : `sock.sendGroupStatus` de la bibliothèque, si elle existe.
  */
 
 const { randomBytes } = require('crypto');
@@ -46,7 +49,20 @@ async function sendGroupStatus(sock, groupJid, content, options = {}) {
     throw new Error('socket sans relayMessage — session à relier');
   }
 
-  const { generateWAMessage } = require('@whiskeysockets/baileys');
+  const baileys = require('@whiskeysockets/baileys');
+
+  // 1) Voie native (7.x) : `wrapGroupStatusMessage` n'existe que dans les versions qui savent le faire.
+  if (typeof baileys.wrapGroupStatusMessage === 'function') {
+    const sent = await sock.sendMessage(groupJid, content, {
+      groupStatus: true,
+      ...(options.backgroundColor !== undefined ? { backgroundColor: options.backgroundColor } : {}),
+      ...(options.font !== undefined ? { font: options.font } : {}),
+    });
+    logger.debug?.(`[groupStatus] statut de groupe publié (voie native) sur ${groupJid}`);
+    return sent;
+  }
+
+  const { generateWAMessage } = baileys;
   if (typeof generateWAMessage === 'function') {
     try {
       const full = await generateWAMessage(groupJid, content, {
